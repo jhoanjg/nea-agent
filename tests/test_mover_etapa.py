@@ -60,6 +60,14 @@ def test_move_stage_es_de_la_clave_etapa():
     assert CLAVE_DE_HERRAMIENTA["move_stage"] == "etapa"
 
 
+def test_el_enum_no_ensucia_el_schema_base():
+    from app.tools import MOVE_STAGE_SCHEMA, con_mover_etapa
+
+    con_mover_etapa([], ["Calificado"])
+    assert "enum" not in MOVE_STAGE_SCHEMA["function"]["parameters"]["properties"]["etapa"]
+    assert con_mover_etapa([], []) == []
+
+
 async def test_con_etapas_y_encendida_se_ensena_y_mueve(respx_mock):
     ctx = make_ctx()
     ctx.profile = _Perfil(BusinessProfile(agent_name="Sofi"))
@@ -77,6 +85,10 @@ async def test_con_etapas_y_encendida_se_ensena_y_mueve(respx_mock):
 
     primera = ctx.llm.calls[0]
     assert "move_stage" in _nombres(primera["tools"])
+    # Las etapas van en la herramienta misma, no solo en una línea del contexto.
+    move = next(t for t in primera["tools"] if t["function"]["name"] == "move_stage")
+    assert move["function"]["parameters"]["properties"]["etapa"]["enum"] == ["Calificado", "Cita agendada"]
+    assert move["function"]["parameters"]["required"] == ["etapa"]
     assert "move_stage a: Calificado, Cita agendada" in primera["messages"][0]["content"]
     assert stage.called
     assert json.loads(stage.calls[0].request.content) == {"conversationId": CRM_CONV_ID, "stage": "Calificado"}

@@ -583,8 +583,25 @@ def limpiar_ficha(args: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
 
 
 def con_mover_etapa(schemas: list[dict[str, Any]], etapas: list[str]) -> list[dict[str, Any]]:
-    """El catálogo del turno más `move_stage` si hay a dónde mover."""
-    return schemas + [MOVE_STAGE_SCHEMA] if etapas else schemas
+    """El catálogo del turno más `move_stage` si hay a dónde mover.
+
+    Con las etapas como `enum` (igual que `consultar_fuente` con sus fuentes):
+    el modelo ve en la herramienta misma a dónde puede mover, en vez de
+    tener que cruzarla con una línea del contexto, y no escribe una etapa que
+    el CRM le rechace.
+    """
+    if not etapas:
+        return schemas
+    fn = MOVE_STAGE_SCHEMA["function"]
+    etapa = {**fn["parameters"]["properties"]["etapa"], "enum": list(etapas)}
+    schema = {
+        "type": "function",
+        "function": {
+            **fn,
+            "parameters": {**fn["parameters"], "properties": {"etapa": etapa}},
+        },
+    }
+    return schemas + [schema]
 
 
 # Recordatorios de la cita: SOLO los manda la agenda v2 de Vocero Cloud. El
