@@ -77,6 +77,24 @@ Qué cambia en cada versión de Nea y qué hacer al actualizar. Cada tag
 
 ### Arreglos
 
+- **Notas de voz pensando por el CRM con OpenAI.** Fallaban todas («No pude
+  abrir tu nota de voz»): el audio ogg/opus de WhatsApp viajaba como
+  `input_audio` dentro de un chat, donde OpenAI solo acepta wav/mp3, y con
+  `whisper-1` Nea lo cambiaba por un modelo de OpenRouter que en OpenAI no
+  existe. Ahora los modelos de transcripción (`whisper*`, `*-transcribe`,
+  `gpt-4o(-mini)-transcribe`) van SIEMPRE por el endpoint
+  `audio/transcriptions` (multipart, el binario tal cual), también por el CRM
+  (`POST {CRM}/api/bot/llm/audio/transcriptions`) y con `LLM_BASE_URL`. Los
+  demás siguen dentro del chat. Pensando por el CRM `whisper-1` ya no se
+  considera mal configurado; si el modelo del CRM es de OpenRouter
+  (`proveedor/modelo`) Nea sigue oyendo por chat con
+  `google/gemini-3.5-flash-lite`. Un rechazo del formato por el chat ahora lo
+  explica el log.
+  **Al actualizar**: pensando por el CRM con OpenAI en Ajustes → IA, pon
+  `LLM_TRANSCRIBE_MODEL=gpt-4o-mini-transcribe` (o deja `whisper-1`). Requiere
+  un CRM cuyo proxy reenvíe `/api/bot/llm/audio/transcriptions`; sin él, el
+  audio degrada como antes (Nea pide que se lo escriban).
+
 - En cloud, `sin_credencial` y `sin_respuesta` llegan al CRM tal cual: antes
   se normalizaban a `modelo` y la bandeja decía «El agente decidió escalar».
 
