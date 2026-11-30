@@ -8,6 +8,17 @@ Qué cambia en cada versión de Nea y qué hacer al actualizar. Cada tag
 
 ### Nuevo
 
+- **El seguimiento solo sale en horario hábil** (`FOLLOWUP_HORARIO`, por
+  defecto `08:00-18:00`, en la hora del negocio: la zona que manda el CRM o
+  `AGENT_TIMEZONE`). Las `FOLLOWUP_HOURS` se respetan, pero si caen fuera el
+  empujón se corre al siguiente inicio (último mensaje 19:00 → 08:00 del día
+  siguiente). Uno ya programado que vence fuera de hora no se envía: el
+  worker libera el claim y lo reprograma al próximo inicio. Con la ventana de
+  24 h cerrada se omite como siempre (sin plantillas). Todos los días cuentan
+  igual. Las respuestas al lead no se restringen. Vacío = a cualquier hora,
+  como antes; un valor mal escrito impide arrancar.
+  **Al actualizar:** quien quiera el comportamiento de antes pone
+  `FOLLOWUP_HORARIO=` (vacío).
 - **Enviar archivos del negocio** (imágenes y PDF que el dueño subió a
   Vocero). Si `GET /api/bot/profile` trae `archivos`
   (`[{id, nombre, descripcion, tipo: "imagen"|"documento"}]`) y la clave

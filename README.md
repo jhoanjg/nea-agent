@@ -16,7 +16,7 @@ cerebro conversacional.
 - **Conversa de verdad**: una pregunta por mensaje, espeja el registro del
   lead, una respuesta por ráfaga (el CRM junta los mensajitos antes de
   despachárselos), señal de "escribiendo…", seguimiento único si el lead se
-  queda callado.
+  queda callado (solo en horario hábil del negocio, `FOLLOWUP_HORARIO`).
 - **En todos los canales del CRM**: WhatsApp, Instagram, Messenger y TikTok le
   llegan igual, por el despacho del CRM, y el agente sabe por cuál le
   escriben.
@@ -463,6 +463,8 @@ que definen la personalidad:
 |---|---|---|
 | `AGENT_NAME` | `Nea` | Nombre del agente si el CRM no define uno |
 | `AGENT_TIMEZONE` | `America/Mexico_City` | Zona horaria IANA de respaldo para las fechas del prompt; la de cada negocio la manda el CRM con sus citas |
+| `FOLLOWUP_HOURS` | `4` | Horas de silencio del lead antes del único seguimiento |
+| `FOLLOWUP_HORARIO` | `08:00-18:00` | Horario (hora del negocio) en que puede SALIR el seguimiento; fuera, se corre al siguiente inicio. Vacío = a cualquier hora. Las respuestas al lead no se restringen |
 | `BRIEF_PATH` | *(vacío)* | Markdown local con el brief del negocio (fallback) |
 | `STALL_FILLER_STREAK` | `3` | Mensajes de relleno seguidos que cierran la conversación (0 = apagado) |
 | `STALL_MAX_TURNS` | `14` | Mensajes del lead sin avanzar que la cierran (0 = apagado) |
