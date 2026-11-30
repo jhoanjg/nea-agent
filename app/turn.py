@@ -42,6 +42,7 @@ from app.stall import (
 )
 from app.profile import resolve_profile
 from app.atencion_humana import nota_atencion_humana
+from app.horario import al_horario
 from app.prompt import build_system_prompt, zona_del_negocio
 from app.state import AppContext, BotMessage, InboundMessage, utcnow
 from app.tools import (
@@ -734,8 +735,12 @@ async def _responder(
         if runtime.proposed:
             updates["phase"] = "agendando"
         if sent and not conv.followup_sent and not settings.cloud_mode and not prueba:
-            updates["followup_due_at"] = utcnow() + timedelta(
-                hours=settings.followup_hours
+            # A las FOLLOWUP_HOURS, pero dentro del horario hábil del negocio
+            # (FOLLOWUP_HORARIO): fuera de él, al siguiente inicio.
+            updates["followup_due_at"] = al_horario(
+                utcnow() + timedelta(hours=settings.followup_hours),
+                settings.horario_de_seguimiento,
+                tz,
             )
     await ctx.store.update_conversation(conv.id, **updates)
     if cerrar_sin_rumbo:

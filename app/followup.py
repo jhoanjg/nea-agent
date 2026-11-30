@@ -4,6 +4,11 @@ Loop asyncio cada 60 s. Un empujón a las `FOLLOWUP_HOURS` (default 4) si la
 fase lo amerita (hubo conversación, sin resultado, sin handoff). `followup_sent`
 se marca ANTES de enviar: a lo sumo uno, incluso con crash a media operación.
 Ventana cerrada o IA pausada → se omite con log (v1 no maneja plantillas).
+
+Solo sale dentro de `FOLLOWUP_HORARIO` en la hora del negocio
+(app/horario.py). El turno ya lo programa dentro, pero uno programado antes
+(o con otro horario) que vence fuera NO se envía: se libera el claim y se
+reprograma al siguiente inicio.
 """
 from __future__ import annotations
 
@@ -15,6 +20,7 @@ from typing import Any
 
 from app.crm import CrmConflict, CrmError
 from app.formato import a_whatsapp
+from app.horario import al_horario, dentro_del_horario
 from app.llm import LlmExhausted
 from app.profile import resolve_profile
 from app.prompt import FOLLOWUP_INSTRUCTION, build_system_prompt, zona_del_negocio
@@ -68,7 +74,7 @@ class FollowupWorker:
                     )
                     continue
                 async with conversation_lock(self._ctx, conv.wa_identity):
-                    await self._push(ctx, conv, ultimo_inbound)
+                    await self._push(ctx, conv, ultimo_inbound, now)
             except Exception:
                 logger.exception(
                     "followup de %s falló — queda consumido (a lo sumo uno)",
@@ -80,6 +86,7 @@ class FollowupWorker:
         ctx: AppContext,
         conv: Conversation,
         ultimo_inbound: datetime | None,
+        now: datetime | None = None,
     ) -> None:
         # Si mientras esperábamos el candado el lead escribió, el empujón sobra:
         # ya hay conversación viva y "¿seguimos?" quedaría fuera de lugar.
@@ -122,6 +129,25 @@ class FollowupWorker:
                 conv.wa_identity,
             )
             return
+        # Fuera del horario hábil del negocio: no se manda, se corre al
+        # siguiente inicio. El claim se libera (followup_sent=False) bajo el
+        # mismo candado: sigue siendo a lo sumo uno. Va DESPUÉS de la ventana:
+        # cerrada ahora, a las 08:00 también lo estará (solo la reabre un
+        # mensaje del lead, y ese ya cancela el seguimiento).
+        now = now or utcnow()
+        horario = ctx.settings.horario_de_seguimiento
+        tz = zona_del_negocio(context, _agent_tz(ctx.settings))
+        if not dentro_del_horario(now, horario, tz):
+            cuando = al_horario(now, horario, tz)
+            await ctx.store.update_conversation(
+                conv.id, followup_sent=False, followup_due_at=cuando
+            )
+            logger.info(
+                "followup %s: fuera del horario hábil — reprogramado a %s",
+                conv.wa_identity,
+                cuando.astimezone(tz).isoformat(timespec="minutes"),
+            )
+            return
 
         # El empujón se piensa a cuenta de SU miembro, igual que el turno: por
         # el CRM, con la credencial de esta organización. Si el CRM no ofrece
@@ -150,7 +176,7 @@ class FollowupWorker:
             context=context,
             conv=conv,
             offered=[],
-            tz=zona_del_negocio(context, _agent_tz(ctx.settings)),
+            tz=tz,
             recordatorios=bool(getattr(ctx.crm, "supports_agenda_v2", False)),
         )
         history = await ctx.store.recent_messages(

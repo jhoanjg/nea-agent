@@ -68,6 +68,9 @@ def make_settings(**overrides: Any) -> Settings:
         history_window=10,
         allowed_wa_ids="",
         followup_hours=4.0,
+        # Sin horario hábil: las pruebas del seguimiento corren a cualquier
+        # hora del reloj. Las del horario lo ponen explícito.
+        followup_horario="",
         database_url="",
         port=8000,
     )
