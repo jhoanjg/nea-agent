@@ -77,6 +77,23 @@ Qué cambia en cada versión de Nea y qué hacer al actualizar. Cada tag
 
 ### Arreglos
 
+- **La ficha quedaba vacía con negocios que no son B2B.** `update_ficha`
+  solo anunciaba claves de un negocio B2B (`rubro`, `rol`, `tamano_aprox`…),
+  y con instrucciones que pedían otras (`municipio`, `forma_pago`,
+  `celular_interes`…) gpt-4.1 nunca la llamaba. Ahora tiene `campos`, un
+  objeto de claves libres en snake_case (y `additionalProperties` en el
+  primer nivel); las propiedades de siempre siguen por compatibilidad. Antes
+  de `PUT /api/bot/ficha` Nea aplana `campos` (también si llega como JSON de
+  texto o como lista de `{clave, valor}`), pasa las claves a snake_case
+  (≤ 40), deja solo valores escalares (≤ 500 caracteres; listas unidas con
+  comas), a lo más 25 por llamada, y no deja que el modelo escriba
+  `cierre_sin_rumbo`. Lo descartado vuelve al modelo en `descartadas`. El
+  prompt pide llamarla en el MISMO turno del dato, con las claves exactas de
+  las instrucciones del negocio. Los valores se anuncian como `string` (no
+  `type` en lista, que un proveedor estilo Gemini rechaza); números y
+  booleanos se aceptan igual.
+- **`move_stage` lleva las etapas como `enum`**: el modelo ve a dónde puede
+  mover en la herramienta misma, no solo en una línea del contexto.
 - **Notas de voz pensando por el CRM con OpenAI.** Fallaban todas («No pude
   abrir tu nota de voz»): el audio ogg/opus de WhatsApp viajaba como
   `input_audio` dentro de un chat, donde OpenAI solo acepta wav/mp3, y con
