@@ -457,6 +457,24 @@ async def test_el_envio_pendiente_vuelve_con_su_organizacion_y_su_despacho(store
     )
 
 
+async def test_los_archivos_enviados_y_el_archivo_pendiente_vuelven(store):
+    """009 — `archivos_enviados` (TEXT[]) y `pending_send.archivo_id`."""
+    conv = await store.get_or_create_conversation(IDENTITY)
+    assert conv.archivos_enviados == []
+    await store.update_conversation(conv.id, archivos_enviados=["ar_menu", "ar_fachada"])
+    releida = await store.get_or_create_conversation(IDENTITY)
+    assert releida.archivos_enviados == ["ar_menu", "ar_fachada"]
+
+    await store.enqueue_pending_send(conv.id, CRM_CONV_ID, "", archivo_id="ar_menu")
+    await store.enqueue_pending_send(conv.id, CRM_CONV_ID, "un texto")
+    archivo, texto = await store.due_pending_sends(await _ahora(store))
+    assert (archivo.archivo_id, archivo.content) == ("ar_menu", "")
+    assert texto.archivo_id == ""
+
+    await store.reset_conversation(conv.id)
+    assert (await store.get_or_create_conversation(IDENTITY)).archivos_enviados == []
+
+
 async def test_el_envio_pendiente_de_siempre_va_sin_organizacion(store):
     conv = await store.get_or_create_conversation(IDENTITY)
     await store.enqueue_pending_send(conv.id, CRM_CONV_ID, "hola")

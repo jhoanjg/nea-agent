@@ -13,6 +13,7 @@ nunca tumba el turno.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import date, datetime, timezone
 from typing import Any
@@ -1394,8 +1395,6 @@ class ToolRuntime:
 
     async def _mandar_archivo(self, archivo_id: str, texto: str | None) -> str | CrmConflict:
         """«enviado», «encolado» o el `CrmConflict` con el "no" del CRM."""
-        import asyncio
-
         for intento in range(INTENTOS_ARCHIVO):
             try:
                 await self._ctx.crm.send_file(self._crm_conv_id, archivo_id, texto)
