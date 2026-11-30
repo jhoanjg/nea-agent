@@ -19,7 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app.agenda import SondaDeAgenda
-from app.config import Settings
+from app.config import MODELO_QUE_OYE, Settings
 from app.crm import CrmClient
 from app.crm_brains import BrainsCrmClient
 from app.dispatch import router as dispatch_router
@@ -27,7 +27,7 @@ from app.ensayo import router as ensayo_router
 from app.dispatch_worker import run as run_dispatch_worker
 from app.db import PgStore
 from app.followup import FollowupWorker
-from app.llm import LlmPorElCrm, OpenAiLlm
+from app.llm import LlmPorElCrm, OpenAiLlm, es_modelo_de_transcripcion
 from app.multiorg import (
     CrmSinOrganizacion,
     LlmSinOrganizacion,
@@ -237,6 +237,14 @@ def create_app(ctx: AppContext | None = None) -> FastAPI:
                 "LLM_API_KEY vacía: Nea piensa por el CRM (Ajustes → IA, "
                 "/api/bot/llm) con el modelo que diga su perfil"
             )
+            if es_modelo_de_transcripcion(c.settings.modelo_de_transcripcion):
+                logger.info(
+                    "notas de voz: %s por /api/bot/llm/audio/transcriptions "
+                    "(requiere OpenAI en Ajustes → IA del CRM; si el CRM "
+                    "piensa con OpenRouter, se oyen por chat con %s)",
+                    c.settings.modelo_de_transcripcion,
+                    MODELO_QUE_OYE,
+                )
 
         if own_resources:
             # ¿Este CRM agenda? Vocero trae el motor detrás de una bandera de

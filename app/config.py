@@ -108,9 +108,12 @@ class Settings(BaseSettings):
     llm_base_url: str = Field(
         default="", validation_alias=AliasChoices("LLM_BASE_URL", "OPENAI_BASE_URL")
     )
-    # Notas de voz → texto. Con OpenAI es whisper. Con un proveedor propio NO
-    # hay endpoint de transcripción: hay que poner aquí un modelo que ACEPTE
-    # AUDIO, y el audio viaja dentro del chat.
+    # Notas de voz → texto. Con OpenAI es whisper. Un modelo de transcripción
+    # (whisper*, *-transcribe) va SIEMPRE por el endpoint multipart, también
+    # por el CRM (`/api/bot/llm/audio/transcriptions`, proveedor OpenAI en
+    # Ajustes → IA; ahí lo recomendado es `gpt-4o-mini-transcribe`). Con un
+    # proveedor propio sin ese endpoint hay que poner aquí un modelo que
+    # ACEPTE AUDIO, y el audio viaja dentro del chat.
     #
     # No tiene por qué ser el mismo que conversa: hoy los GLM, por ejemplo, no
     # oyen. Uno conversa y otro escucha, con la misma clave.
@@ -249,9 +252,13 @@ class Settings(BaseSettings):
     def modelo_de_transcripcion(self) -> str:
         """El modelo que transcribe de verdad.
 
-        Es `LLM_TRANSCRIBE_MODEL`, salvo que siga en `whisper-1` y el audio
-        viaje por el chat: ahí `whisper-1` no existe, así que se usa
-        `MODELO_QUE_OYE`. Quien quiera otro lo pone en la variable.
+        Es `LLM_TRANSCRIBE_MODEL`, salvo que siga en `whisper-1` con un
+        proveedor propio (`LLM_BASE_URL`): ahí `whisper-1` no existe, así que
+        se usa `MODELO_QUE_OYE`. Quien quiera otro lo pone en la variable.
+
+        Pensando por el CRM se queda tal cual: un modelo de transcripción va
+        por `/api/bot/llm/audio/transcriptions` (proveedor OpenAI en Ajustes
+        → IA), y si el CRM piensa con OpenRouter lo cambia `LlmPorElCrm`.
         """
         if self.audio_mal_configurado:
             return MODELO_QUE_OYE
@@ -265,9 +272,11 @@ class Settings(BaseSettings):
         que TODA nota de voz falle. Se detecta al arrancar y se avisa una vez,
         en vez de dejar que se descubra con un cliente esperando respuesta.
         """
-        # Pensando por el CRM también hay proveedor propio: el proxy reenvía el
-        # chat, y el audio viaja dentro del chat (app/llm.py).
-        por_chat = bool(self.llm_base_url) or self.piensa_por_el_crm
+        # Pensando por el CRM NO: el proxy reenvía también el endpoint de
+        # transcripción a OpenAI, y con OpenRouter `LlmPorElCrm` ya cambia el
+        # modelo por uno que oye (app/llm.py). LLM_BASE_URL sin llave también
+        # piensa por el CRM: la URL no se usa.
+        por_chat = bool(self.llm_base_url) and not self.piensa_por_el_crm
         return por_chat and self.llm_transcribe_model == "whisper-1"
 
     @property

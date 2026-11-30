@@ -464,7 +464,8 @@ class TestAudio:
         # dentro de un mensaje, a un modelo que acepte audio.
         from app.llm import OpenAiLlm
 
-        llm = OpenAiLlm("k", "m", base_url="https://openrouter.ai/api/v1")
+        llm = OpenAiLlm("k", "m", transcribe_model="google/gemini-2.5-flash",
+                        base_url="https://openrouter.ai/api/v1")
         assert llm._audio_por_chat is True
 
     def test_el_formato_sale_del_mime(self) -> None:
@@ -484,7 +485,7 @@ class TestAudio:
     def test_whisper_con_otro_proveedor_se_detecta_al_arrancar(self) -> None:
         # `whisper-1` no existe fuera de OpenAI: esa combinación hace fallar
         # TODA nota de voz. Se avisa al arrancar, no con un cliente esperando.
-        s = Settings(llm_base_url="https://openrouter.ai/api/v1")
+        s = Settings(llm_api_key="sk-propia", llm_base_url="https://openrouter.ai/api/v1")
         assert s.audio_mal_configurado is True
 
     def test_bien_configurado_no_avisa(self) -> None:
@@ -500,15 +501,16 @@ class TestAudio:
         # avisa), y en Windows OPENAI_API_KEY del entorno la rellenaba sola.
         assert Settings(llm_api_key="sk-propia").audio_mal_configurado is False
 
-    def test_pensando_por_el_crm_con_whisper_avisa(self) -> None:
-        assert Settings(llm_api_key="").audio_mal_configurado is True
+    def test_pensando_por_el_crm_whisper_no_es_mal_configurado(self) -> None:
+        # El proxy del CRM reenvía el endpoint de transcripción a OpenAI.
+        assert Settings(llm_api_key="").audio_mal_configurado is False
 
     def test_whisper_por_chat_se_cambia_por_uno_que_oye(self) -> None:
         from app.config import MODELO_QUE_OYE
 
-        por_crm = Settings(llm_api_key="")
-        assert por_crm.modelo_de_transcripcion == MODELO_QUE_OYE
-        compatible = Settings(llm_base_url="https://openrouter.ai/api/v1")
+        compatible = Settings(
+            llm_api_key="sk-propia", llm_base_url="https://openrouter.ai/api/v1"
+        )
         assert compatible.modelo_de_transcripcion == MODELO_QUE_OYE
 
     def test_el_modelo_elegido_se_respeta(self) -> None:

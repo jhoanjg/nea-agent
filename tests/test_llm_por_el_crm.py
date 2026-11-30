@@ -87,9 +87,10 @@ def test_el_arranque_elige_el_cliente_por_modo():
     assert isinstance(_cliente(multi, None), LlmSinOrganizacion)
 
 
-def test_whisper_por_el_crm_se_avisa():
-    """El proxy reenvía chat: `whisper-1` no oye por ahí."""
-    assert make_settings(llm_api_key="").audio_mal_configurado
+def test_whisper_por_el_crm_no_se_cambia():
+    """El proxy reenvía también `audio/transcriptions`: whisper-1 se queda."""
+    assert not make_settings(llm_api_key="").audio_mal_configurado
+    assert make_settings(llm_api_key="").modelo_de_transcripcion == "whisper-1"
     assert not make_settings(
         llm_api_key="", llm_transcribe_model="google/gemini-2.5-flash"
     ).audio_mal_configurado

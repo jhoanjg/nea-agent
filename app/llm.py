@@ -18,7 +18,9 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from openai import AsyncOpenAI
+from openai import APIStatusError, AsyncOpenAI
+
+from app.config import MODELO_QUE_OYE
 
 logger = logging.getLogger("nea.llm")
 
@@ -75,6 +77,54 @@ def _formato_de_audio(mime: str) -> str:
     return _FORMATOS.get((mime or "").split(";")[0].strip().lower(), "ogg")
 
 
+# Lo único que OpenAI acepta en `input_audio` dentro de un chat. Una nota de
+# voz de WhatsApp (ogg/opus) no entra por ahí: necesita el endpoint de
+# transcripción o un proveedor que oiga ogg (Gemini por OpenRouter).
+_FORMATOS_DEL_CHAT_DE_OPENAI = frozenset({"wav", "mp3"})
+
+_MODELOS_DE_TRANSCRIPCION = frozenset(
+    {"whisper-1", "gpt-4o-transcribe", "gpt-4o-mini-transcribe"}
+)
+
+
+def es_modelo_de_transcripcion(model: str) -> bool:
+    """¿Es un modelo del endpoint `audio/transcriptions` y no de chat?
+
+    Esos modelos no conversan: mandarles el audio dentro de un chat da 404 o
+    400. Van SIEMPRE por el endpoint multipart, aunque se piense por el CRM o
+    con `LLM_BASE_URL` — el proxy del CRM lo reenvía a OpenAI tal cual.
+    """
+    m = (model or "").strip().lower()
+    return (
+        m in _MODELOS_DE_TRANSCRIPCION
+        or m.startswith("whisper")
+        or m.endswith("-transcribe")
+    )
+
+
+def _rechazo_el_formato(exc: Exception, fmt: str) -> bool:
+    """¿El proveedor rechazó la petición y el audio no era wav/mp3?
+
+    Un 4xx con un ogg es casi siempre eso: OpenAI no lo acepta en
+    `input_audio`. Se dice en el log para que no haya que adivinarlo.
+    """
+    return (
+        fmt not in _FORMATOS_DEL_CHAT_DE_OPENAI
+        and isinstance(exc, APIStatusError)
+        and 400 <= exc.status_code < 500
+        and exc.status_code not in (401, 402, 403, 429)
+    )
+
+
+def parece_de_openrouter(model: str) -> bool:
+    """¿El id del modelo es de OpenRouter (`proveedor/modelo`)?
+
+    Los de OpenAI nunca llevan barra. Es lo único que Nea ve del proveedor
+    que el negocio eligió en Ajustes → IA del CRM.
+    """
+    return "/" in (model or "")
+
+
 # Segundos por intento, el default de LLM_TIMEOUT_SECONDS (ver config.py).
 DEFAULT_TIMEOUT = 45.0
 
@@ -124,9 +174,14 @@ class OpenAiLlm:
         self._extras_ok = True
         # Con proveedor propio (OpenRouter y compañía) no hay endpoint de
         # transcripción: el audio se manda DENTRO del chat, a un modelo que
-        # sepa oír. Se decide aquí y no en cada llamada para que el camino sea
-        # el mismo durante toda la vida del proceso.
-        self._audio_por_chat = base_url is not None
+        # sepa oír. Salvo que el modelo sea uno de transcripción (whisper-1,
+        # gpt-4o-mini-transcribe…): esos no conversan, así que van al
+        # endpoint multipart aunque haya base_url — el proxy del CRM lo
+        # reenvía a OpenAI. Se decide aquí y no en cada llamada para que el
+        # camino sea el mismo durante toda la vida del proceso.
+        self._audio_por_chat = base_url is not None and not (
+            es_modelo_de_transcripcion(transcribe_model)
+        )
         # Contadores de uso (para el bench de costos del 002): tokens reales
         # reportados por el proveedor, acumulados por instancia.
         self.usage = {"prompt": 0, "cached": 0, "completion": 0, "llamadas": 0}
@@ -138,9 +193,11 @@ class OpenAiLlm:
 
         Dos caminos, porque los proveedores no ofrecen lo mismo:
 
-        - **OpenAI**: endpoint propio de transcripción (whisper).
-        - **Compatible** (OpenRouter…): no existe ese endpoint. El audio va
-          codificado DENTRO de un mensaje de chat, a un modelo que acepte
+        - **Modelo de transcripción** (whisper-1, gpt-4o-mini-transcribe…):
+          endpoint `audio/transcriptions`, multipart, sea OpenAI directo o el
+          proxy del CRM (`/api/bot/llm/audio/transcriptions`).
+        - **Cualquier otro** con proveedor compatible (OpenRouter…): el audio
+          va codificado DENTRO de un mensaje de chat, a un modelo que acepte
           audio. Ojo: el modelo que conversa y el que oye no tienen por qué
           ser el mismo — hoy los GLM, por ejemplo, no oyen.
         """
@@ -225,6 +282,18 @@ class OpenAiLlm:
                     attempt + 1,
                     exc,
                 )
+                if _rechazo_el_formato(exc, fmt):
+                    logger.warning(
+                        "transcribe(chat): el proveedor rechazó el audio %s. "
+                        "Dentro de un chat (input_audio) OpenAI solo acepta "
+                        "wav y mp3, y las notas de voz de WhatsApp son ogg. "
+                        "Con OpenAI pon LLM_TRANSCRIBE_MODEL="
+                        "gpt-4o-mini-transcribe (va por el endpoint de "
+                        "transcripción); con OpenRouter, un modelo que oiga "
+                        "ogg (%s).",
+                        fmt,
+                        MODELO_QUE_OYE,
+                    )
             if attempt == 0:
                 await asyncio.sleep(1.0)
         raise LlmExhausted(str(last_error))
@@ -364,7 +433,12 @@ class LlmPorElCrm:
     tiene su pool de conexiones y su memoria de `_extras_ok`.
 
     El modelo que TRANSCRIBE es el de `LLM_TRANSCRIBE_MODEL`, por el mismo
-    proxy: el audio viaja dentro del chat (`_audio_por_chat`).
+    proxy. Si es de transcripción (whisper-1, gpt-4o-mini-transcribe…) va
+    por `/api/bot/llm/audio/transcriptions`, multipart, y eso exige que el
+    proveedor de Ajustes → IA sea OpenAI. Si el modelo que conversa es de
+    OpenRouter (`proveedor/modelo`), ese endpoint no existe allá: el audio va
+    por el chat con `MODELO_QUE_OYE`, como antes. Cualquier otro modelo va
+    por el chat tal cual (`_audio_por_chat`).
 
     Si el CRM no tiene IA (402 `sin_credencial`) o el proveedor no contesta
     (504), el SDK lo levanta como cualquier otro fallo: reintentos y, agotados,
@@ -417,10 +491,21 @@ class LlmPorElCrm:
         cliente = self._clientes.get(clave)
         if cliente is None:
             model, base_url = clave
+            transcribe = self._transcribe_model
+            if es_modelo_de_transcripcion(transcribe) and parece_de_openrouter(model):
+                logger.info(
+                    "llm por el CRM: %s es de OpenRouter, que no tiene "
+                    "endpoint de transcripción — las notas de voz las oye %s "
+                    "(en vez de %s)",
+                    model,
+                    MODELO_QUE_OYE,
+                    transcribe,
+                )
+                transcribe = MODELO_QUE_OYE
             cliente = OpenAiLlm(
                 self._api_key,
                 model,
-                transcribe_model=self._transcribe_model,
+                transcribe_model=transcribe,
                 base_url=base_url,
                 reasoning_effort=self._reasoning_effort,
                 provider_sort=self._provider_sort,
