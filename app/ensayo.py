@@ -80,6 +80,12 @@ class CrmDeEnsayo:
         )
         self._n = 0
 
+    # Los archivos del negocio no se ofrecen en el ensayo: viajan en
+    # `/api/bot/profile`, que cloud no tiene, y `/api/brains/messages` no los
+    # manda (ver `BrainsCrmClient.supports_archivos`). Va explícito porque
+    # `__getattr__` revienta ante cualquier atributo que no esté aquí.
+    supports_archivos = False
+
     # ---------------------------------------------------------- lectura ---
 
     async def get_context(self, wa_identity: str) -> dict[str, Any] | None:
@@ -128,6 +134,12 @@ class CrmDeEnsayo:
     async def send_message(self, conversation_id: str, text: str, dispatch_id: str = "") -> dict[str, Any]:
         self._n += 1
         self.eventos.append({"type": "message", "text": text})
+        return {"ok": True, "messageId": f"msg_ensayo_{self._n}", "simulated": True}
+
+    async def send_file(self, conversation_id: str, archivo_id: str, text: str | None = None) -> dict[str, Any]:
+        """Simulado, por si cloud llega a ofrecer archivos: no sale nada."""
+        self._n += 1
+        self.eventos.append({"type": "file", "archivoId": archivo_id, "text": text})
         return {"ok": True, "messageId": f"msg_ensayo_{self._n}", "simulated": True}
 
     async def post_typing(self, conversation_id: str) -> None:

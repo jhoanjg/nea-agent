@@ -51,6 +51,8 @@ from app.tools import (
     profesionales_del_contexto,
     fuentes_del_contexto,
     con_consultar_fuente,
+    archivos_disponibles,
+    con_enviar_archivo,
     solo_encendidas,
     tool_schemas,
 )
@@ -481,6 +483,9 @@ async def _responder(
     # La zona es la del negocio de ESTE turno (la manda el CRM), no la de la
     # instancia: una Nea atiende a negocios de zonas distintas.
     tz = zona_del_negocio(context, _agent_tz(settings))
+    # Los archivos que el negocio subió y este CRM sabe mandar (con la clave
+    # `archivos` encendida). Sin ninguno, ni herramienta ni sección del prompt.
+    archivos = archivos_disponibles(profile, ctx.crm)
     system = build_system_prompt(
         profile=profile,
         context=context,
@@ -491,6 +496,7 @@ async def _responder(
         tz=tz,
         recordatorios=bool(getattr(ctx.crm, "supports_agenda_v2", False)),
         canal=next((m.channel for m in inbound if m.channel), None),
+        archivos=archivos,
     )
     if turno.atencion_humana:
         # vocerocrm-cloud 238: vuelve tras una persona del equipo. Sin el campo
@@ -565,6 +571,7 @@ async def _responder(
         etapas=etapas_siguientes(context),
         profesionales=profesionales_del_contexto(context),
         fuentes=fuentes_del_contexto(context),
+        archivos=archivos,
     )
     try:
         final_text = await _tool_loop(ctx, messages, runtime)
@@ -593,6 +600,8 @@ async def _responder(
         or runtime.handoff_reason is not None
         or runtime.booked
         or runtime.routed_out
+        # Un archivo que ya salió es respuesta: el lead no se quedó sin nada.
+        or bool(getattr(runtime, "archivos_enviados", None))
         or todo_es_cierre(
             ((m.type, m.text) for m in inbound), previos[-1] if previos else None
         )
@@ -618,7 +627,13 @@ async def _responder(
             return
         # Lo que el modelo hizo en la segunda pasada también cuenta: si ahí
         # traspasó o reservó, el turno ya dejó rastro.
-        puede_callar = puede_callar or runtime.handoff_reason is not None or runtime.booked or runtime.routed_out
+        puede_callar = (
+            puede_callar
+            or runtime.handoff_reason is not None
+            or runtime.booked
+            or runtime.routed_out
+            or bool(getattr(runtime, "archivos_enviados", None))
+        )
         segundo = _motivo_para_corregir(final_text, previos, puede_callar)
         if segundo is None and final_text:
             # Un enlace que sigue sin estar en su información se quita; el
@@ -673,6 +688,11 @@ async def _responder(
     sent = False
     if final_text and final_text.strip():
         final_text = a_whatsapp(runtime.finalize_reply(final_text.strip()))
+    if final_text and final_text.strip() in getattr(runtime, "pies_de_foto", []):
+        # El modelo repitió como respuesta el pie de foto del archivo que ya
+        # salió: el lead lo tiene, mandarlo otra vez sería decírselo dos veces.
+        logger.info("turno %s: la respuesta era el pie de foto del archivo — no la repito", crm_conv_id)
+        final_text = ""
     if final_text and final_text.strip():
         await escribiendo.parar()
         estado = await _send_estado(ctx, conv.id, crm_conv_id, final_text)
@@ -994,13 +1014,17 @@ async def _tool_loop(
             messages,
             tools=con_consultar_fuente(
                 solo_encendidas(
-                    con_mover_etapa(
-                        tool_schemas(
-                            ctx.agenda_enabled,
-                            bool(getattr(ctx.crm, "supports_agenda_v2", False)),
-                            bool(getattr(ctx.crm, "supports_coordination", False)),
+                    con_enviar_archivo(
+                        con_mover_etapa(
+                            tool_schemas(
+                                ctx.agenda_enabled,
+                                bool(getattr(ctx.crm, "supports_agenda_v2", False)),
+                                bool(getattr(ctx.crm, "supports_coordination", False)),
+                            ),
+                            getattr(runtime, "etapas", []),
                         ),
-                        getattr(runtime, "etapas", []),
+                        getattr(runtime, "archivos", []),
+                        _enviados(runtime),
                     ),
                     getattr(runtime, "_profile", None),
                 ),
@@ -1040,6 +1064,14 @@ async def _tool_loop(
             )
     logger.warning("turno: demasiadas rondas de herramientas — corto sin texto")
     return None
+
+
+def _enviados(runtime: Any) -> list[str]:
+    """Los archivos que ya tiene el lead: los de antes y los de este turno."""
+    conv = getattr(runtime, "_conv", None)
+    return list(getattr(conv, "archivos_enviados", None) or []) + list(
+        getattr(runtime, "archivos_enviados", None) or []
+    )
 
 
 SEND_ATTEMPTS = 4  # backoff 1 s, 2 s, 4 s entre intentos (~7 s en el turno)

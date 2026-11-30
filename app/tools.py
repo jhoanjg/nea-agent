@@ -336,6 +336,85 @@ def con_consultar_fuente(
     return schemas + [schema_consultar_fuente(fuentes)] if fuentes else schemas
 
 
+# Archivos del negocio (imágenes y PDF que el dueño subió al CRM). El perfil
+# los manda en `archivos`; sin ellos, con la clave `archivos` apagada o contra
+# un CRM que no sabe mandarlos (cloud), la herramienta no existe.
+MAX_ARCHIVOS_POR_TURNO = 3
+MAX_PIE_DE_FOTO = 1000  # WhatsApp corta el pie de foto en 1024
+INTENTOS_ARCHIVO = 3  # backoff 1 s, 2 s; después, la cola de pending_send
+NOMBRE_TIPO = {"imagen": "imagen", "documento": "PDF"}
+
+
+def archivos_disponibles(profile: Any, crm: Any) -> list[dict[str, str]]:
+    """Los archivos que se le ofrecen al modelo en ESTE turno (o ninguno)."""
+    archivos = list(getattr(profile, "archivos", None) or [])
+    permite = getattr(profile, "permite", None)
+    if not archivos or (callable(permite) and not permite("archivos")):
+        return []
+    # `is True`: un doble de pruebas que contesta cualquier atributo no cuenta.
+    if getattr(crm, "supports_archivos", False) is not True:
+        return []
+    return archivos
+
+
+def schema_enviar_archivo(
+    archivos: list[dict[str, str]], enviados: list[str] | None = None
+) -> dict[str, Any]:
+    ya = set(enviados or [])
+    lista = "\n".join(
+        f"- {a['id']}: {a['nombre']} ({NOMBRE_TIPO.get(a['tipo'], a['tipo'])})"
+        + (f" — {a['descripcion']}" if a["descripcion"] else "")
+        + (" [ya enviado]" if a["id"] in ya else "")
+        for a in archivos
+    )
+    return {
+        "type": "function",
+        "function": {
+            "name": "enviar_archivo",
+            "description": (
+                "Le manda al cliente, por este chat, uno de los archivos que el "
+                "negocio subió (imagen o PDF). Úsala solo cuando la descripción "
+                "del archivo lo indique o el cliente lo pida. No existe otro "
+                "archivo que los de esta lista. Archivos:\n" + lista
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "archivo_id": {
+                        "type": "string",
+                        "enum": [a["id"] for a in archivos],
+                        "description": "El id del archivo, tal cual aparece en la lista",
+                    },
+                    "texto": {
+                        "type": "string",
+                        "description": (
+                            "Opcional: una línea breve que acompaña al archivo (pie "
+                            "de foto). No repitas después este mismo texto."
+                        ),
+                    },
+                    "reenviar": {
+                        "type": "boolean",
+                        "description": (
+                            "true SOLO si el cliente pidió que le vuelvas a mandar "
+                            "un archivo que ya se le envió"
+                        ),
+                    },
+                },
+                "required": ["archivo_id"],
+            },
+        },
+    }
+
+
+def con_enviar_archivo(
+    schemas: list[dict[str, Any]],
+    archivos: list[dict[str, str]],
+    enviados: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """El catálogo del turno más `enviar_archivo` si hay archivos que mandar."""
+    return schemas + [schema_enviar_archivo(archivos, enviados)] if archivos else schemas
+
+
 def _sin_acentos(texto: str) -> str:
     import unicodedata
 
@@ -413,6 +492,7 @@ CLAVE_DE_HERRAMIENTA = {
     "reschedule_session": "reprogramar",
     "route_out": "salida",
     "handoff": "escalar",
+    "enviar_archivo": "archivos",
 }
 
 
@@ -607,8 +687,17 @@ class ToolRuntime:
         etapas: list[str] | None = None,
         profesionales: list[dict[str, str]] | None = None,
         fuentes: list[dict[str, str]] | None = None,
+        archivos: list[dict[str, str]] | None = None,
     ) -> None:
         self._ctx = ctx
+        # Los archivos del negocio que puede mandar (`archivos` del perfil, ya
+        # filtrados por `archivos_disponibles`). Si el CRM dice que por aquí no
+        # se puede, se vacía y la herramienta desaparece del resto del turno.
+        self.archivos: list[dict[str, str]] = list(archivos or [])
+        # Lo que salió en este turno: ids y pies de foto (turn.py no repite un
+        # pie de foto como respuesta, y un archivo enviado ya es respuesta).
+        self.archivos_enviados: list[str] = []
+        self.pies_de_foto: list[str] = []
         # vocerocrm-cloud 243 — dónde puede buscar (`sources` del contexto).
         self.fuentes: list[dict[str, str]] = list(fuentes or [])
         self.consultas_fuente = 0
@@ -664,6 +753,8 @@ class ToolRuntime:
                 return self._handoff(args)
             if name == "consultar_fuente" and self.fuentes:
                 return await self._consultar_fuente(args)
+            if name == "enviar_archivo":
+                return await self._enviar_archivo(args)
             logger.warning("tools: herramienta desconocida %r", name)
             return {"ok": False, "error": f"herramienta desconocida: {name}"}
         except CrmError as exc:
@@ -1210,6 +1301,145 @@ class ToolRuntime:
                 "escribió distinto, puedes buscar una variante una vez más."
             )
         return r
+
+    def _archivo_pedido(self, valor: Any) -> dict[str, str] | None:
+        """El archivo de la lista por su id (o por su nombre exacto, si el
+        modelo mandó el nombre). Nunca uno que no esté en el perfil."""
+        if not isinstance(valor, str) or not valor.strip():
+            return None
+        v = valor.strip()
+        for a in self.archivos:
+            if a["id"] == v:
+                return a
+        por_nombre = [a for a in self.archivos if _sin_acentos(a["nombre"]) == _sin_acentos(v)]
+        return por_nombre[0] if len(por_nombre) == 1 else None
+
+    async def _enviar_archivo(self, args: dict[str, Any]) -> dict[str, Any]:
+        """`POST /api/bot/messages` con `archivoId` (+ `text` de pie de foto).
+
+        Se valida aquí, antes de cualquier viaje: un id que no está en el
+        perfil no sale nunca, ni uno ya enviado sin que el cliente lo pida. Un
+        "no" del CRM vuelve al modelo con el motivo para que siga con texto;
+        la red caída se reintenta y, agotada, va a la cola de pending_send.
+        """
+        if not self.archivos:
+            return {
+                "ok": False,
+                "error": "sin_archivos",
+                "detalle": "aquí no se pueden mandar archivos: contesta con texto",
+            }
+        archivo = self._archivo_pedido(args.get("archivo_id"))
+        if archivo is None:
+            logger.warning("enviar_archivo: id fuera del perfil %r — rechazado", args.get("archivo_id"))
+            return {
+                "ok": False,
+                "error": "archivo_desconocido",
+                "detalle": "ese archivo no existe; solo puedes mandar uno de estos",
+                "archivos": [{"id": a["id"], "nombre": a["nombre"]} for a in self.archivos],
+            }
+        ya = archivo["id"] in self._conv.archivos_enviados or archivo["id"] in self.archivos_enviados
+        if ya and (archivo["id"] in self.archivos_enviados or args.get("reenviar") is not True):
+            return {
+                "ok": False,
+                "error": "ya_enviado",
+                "detalle": (
+                    f"«{archivo['nombre']}» ya se le envió en esta conversación. No lo "
+                    "mandes otra vez salvo que el cliente lo pida (reenviar=true); "
+                    "si hace falta, recuérdale que ya lo tiene más arriba en el chat."
+                ),
+            }
+        if len(self.archivos_enviados) >= MAX_ARCHIVOS_POR_TURNO:
+            return {
+                "ok": False,
+                "error": "limite_de_archivos",
+                "detalle": "ya mandaste varios archivos en este mensaje: contesta con texto",
+            }
+        from app.formato import a_whatsapp
+
+        crudo = args.get("texto")
+        texto = a_whatsapp(crudo.strip())[:MAX_PIE_DE_FOTO] if isinstance(crudo, str) and crudo.strip() else None
+        estado = await self._mandar_archivo(archivo["id"], texto)
+        if isinstance(estado, CrmConflict):
+            return self._archivo_rechazado(archivo, estado)
+        # Enviado o en cola: cuenta como mandado (la cola lo entrega sola, y
+        # mandarlo otra vez desde el turno sería duplicárselo al cliente).
+        self.archivos_enviados.append(archivo["id"])
+        if archivo["id"] not in self._conv.archivos_enviados:
+            self._conv.archivos_enviados = [*self._conv.archivos_enviados, archivo["id"]]
+            await self._ctx.store.update_conversation(
+                self._conv.id, archivos_enviados=list(self._conv.archivos_enviados)
+            )
+        if texto:
+            self.pies_de_foto.append(texto)
+            if estado == "enviado":
+                await self._ctx.store.add_message(self._conv.id, "assistant", texto)
+        if estado == "encolado":
+            return {
+                "ok": True,
+                "en_cola": True,
+                "detalle": (
+                    f"«{archivo['nombre']}» no salió todavía; se reintenta solo. No lo "
+                    "vuelvas a mandar: dile que le llega en un momento."
+                ),
+            }
+        return {
+            "ok": True,
+            "enviado": archivo["nombre"],
+            "detalle": (
+                "el archivo ya le llegó"
+                + (" con tu texto de pie de foto: no lo repitas" if texto else "")
+                + ". Si hace falta, sigue con una línea breve; si no, no escribas nada más."
+            ),
+        }
+
+    async def _mandar_archivo(self, archivo_id: str, texto: str | None) -> str | CrmConflict:
+        """«enviado», «encolado» o el `CrmConflict` con el "no" del CRM."""
+        import asyncio
+
+        for intento in range(INTENTOS_ARCHIVO):
+            try:
+                await self._ctx.crm.send_file(self._crm_conv_id, archivo_id, texto)
+                return "enviado"
+            except CrmConflict as exc:
+                return exc
+            except CrmError as exc:
+                logger.warning("enviar_archivo %s falló (intento %d): %s", archivo_id, intento + 1, exc)
+                if intento < INTENTOS_ARCHIVO - 1:
+                    await asyncio.sleep(2.0**intento)
+        org_id, org_slug = self._ctx.organizacion or ("", "")
+        despacho_de = getattr(self._ctx.crm, "despacho_de", None)
+        pending_id = await self._ctx.store.enqueue_pending_send(
+            self._conv.id,
+            self._crm_conv_id,
+            texto or "",
+            org_id,
+            org_slug,
+            despacho_de(self._crm_conv_id) if callable(despacho_de) else "",
+            archivo_id=archivo_id,
+        )
+        logger.error("enviar_archivo %s agotó reintentos — encolado como pending_send %d", archivo_id, pending_id)
+        return "encolado"
+
+    def _archivo_rechazado(self, archivo: dict[str, str], exc: CrmConflict) -> dict[str, Any]:
+        """Un "no" del CRM: no se reintenta, y el modelo sigue con texto."""
+        logger.info("enviar_archivo %s: el CRM dijo que no (%s)", archivo["id"], exc.code)
+        if exc.code in ("canal_sin_archivos", "herramienta_apagada"):
+            # No va a cambiar en este turno: la herramienta deja de ofrecerse.
+            self.archivos = []
+        detalle = {
+            "archivo_no_encontrado": "ese archivo ya no está disponible en el negocio",
+            "canal_sin_archivos": "por este canal no se pueden mandar archivos",
+            "herramienta_apagada": "el negocio apagó el envío de archivos",
+        }.get(exc.code, "el archivo no se pudo mandar")
+        return {
+            "ok": False,
+            "error": exc.code,
+            "detalle": (
+                f"{detalle}. NO digas que se lo mandaste: dale la información por "
+                "texto si la tienes, o dile con naturalidad que por aquí no se lo "
+                "puedes mandar."
+            ),
+        }
 
     def _handoff(self, args: dict[str, Any]) -> dict[str, Any]:
         self.handoff_reason = str(args.get("reason") or "lead_request")

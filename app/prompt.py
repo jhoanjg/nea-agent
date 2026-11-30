@@ -320,6 +320,39 @@ def _lineas_fuentes(context: dict | None) -> list[str]:
     ]
 
 
+MAX_ARCHIVOS_EN_PROMPT = 30
+MAX_DESCRIPCION_ARCHIVO = 300
+
+
+def _lineas_archivos(archivos: list[dict] | None, enviados: list[str] | None) -> list[str]:
+    """Archivos que puedes enviar: los que el negocio subió al CRM.
+
+    Sin archivos (CRM anterior, ninguno subido, la clave `archivos` apagada o
+    un canal que no los manda) no se dice nada y el prompt queda idéntico.
+    """
+    if not archivos:
+        return []
+    ya = set(enviados or [])
+    renglones = []
+    for a in archivos[:MAX_ARCHIVOS_EN_PROMPT]:
+        tipo = "imagen" if a.get("tipo") == "imagen" else "PDF"
+        desc = " ".join(str(a.get("descripcion") or "").split())[:MAX_DESCRIPCION_ARCHIVO]
+        renglones.append(
+            f"  - «{a['nombre']}» ({tipo}, id {a['id']})"
+            + (f": {desc}" if desc else "")
+            + (" — YA SE LO ENVIASTE" if a["id"] in ya else "")
+        )
+    return [
+        "- ARCHIVOS QUE PUEDES ENVIAR (con enviar_archivo):\n"
+        + "\n".join(renglones)
+        + "\n  Envía un archivo solo cuando su descripción lo indique o el cliente "
+        "lo pida. Nunca inventes ni prometas un archivo que no esté en esta "
+        "lista. No mandes el mismo archivo dos veces en la conversación salvo que "
+        "el cliente lo pida. Si hace falta, acompáñalo de un texto breve; no "
+        "digas que lo enviaste si enviar_archivo no respondió ok."
+    ]
+
+
 def _lineas_profesionales(context: dict | None) -> list[str]:
     """vocero-cloud 233 — un número, varios profesionales.
 
@@ -458,12 +491,16 @@ def build_system_prompt(
     tz: ZoneInfo | None = None,
     recordatorios: bool = False,
     canal: str | None = None,
+    archivos: list[dict] | None = None,
 ) -> str:
     """Chasis + perfil del negocio + bloque de contexto vivo de esta conversación.
 
     `canal`: por dónde escribe el lead (`conversation.channel` del despacho).
     Sin él —el seguimiento no viene de un despacho— vale el `contact.channel`
     del contexto.
+
+    `archivos`: los archivos del negocio que se le ofrecen en este turno
+    (`archivos_disponibles`, app/tools.py). Sin ellos no hay sección.
 
     `recordatorios`: ¿el CRM manda recordatorios de la cita? Solo la agenda v2
     de Vocero Cloud; el CRM raíz no. Sin la capacidad, el agente no los ofrece.
@@ -521,6 +558,7 @@ def build_system_prompt(
             )
 
     lines.extend(_lineas_fuentes(context))
+    lines.extend(_lineas_archivos(archivos, getattr(conv, "archivos_enviados", None)))
 
     contact = (context or {}).get("contact") or {}
     lead = (context or {}).get("lead") or {}
