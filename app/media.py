@@ -179,7 +179,8 @@ async def _location(ctx: AppContext, msg: InboundMessage) -> MediaPart:
     return MediaPart(
         text=(
             f"[El lead compartió su ubicación: {prefix}{coords}. Si te dice de"
-            " dónde es o ya lo sabes, guarda la zona en la ficha (geo).]"
+            " dónde es o ya lo sabes, guarda la zona en la ficha (con la clave que pidan las"
+            " instrucciones del negocio; si no piden ninguna, geo).]"
         )
     )
 

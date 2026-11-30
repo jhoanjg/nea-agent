@@ -14,7 +14,10 @@ nunca tumba el turno.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import math
+import re
 from datetime import date, datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -28,6 +31,7 @@ from app.crm import (
 )
 from app.dias import nombra_un_dia
 from app.profile import BusinessProfile
+from app.stall import FICHA_CIERRE
 from app.state import AppContext, Conversation, OfferedSlot
 
 logger = logging.getLogger("nea.tools")
@@ -45,6 +49,25 @@ MAX_OFFERED_DIA = 24
 OFFER_PER_DAY = 3
 OFFER_DAYS = 5
 
+# La ficha del CRM acepta claves libres (vocero-crm `server/bot/ficha.ts`):
+# cada negocio califica distinto. El schema viejo solo listaba claves de un
+# negocio B2B (rubro, rol, tamano_aprox...), y con instrucciones que pedían
+# `municipio` o `forma_pago` gpt-4.1 nunca llamó update_ficha: no veía dónde
+# poner esos datos. `campos` es el lugar explícito para las claves libres
+# (los modelos OpenAI casi nunca mandan claves que el schema no declara,
+# aunque `additionalProperties` las permita); las fijas quedan por
+# compatibilidad. Todo se aplana y se limpia en `limpiar_ficha`.
+# El valor se anuncia como `string` y no como `["string", "number",
+# "boolean"]`: el modelo puede ser de cualquier proveedor (OpenRouter), y
+# un `type` en lista es justo lo que un schema estilo Gemini rechaza — un 400
+# en TODOS los turnos. Números y booleanos se aceptan igual al limpiar.
+FICHA_VALOR = {"type": "string"}
+# Las cotas del CRM son 40 claves, 60 caracteres por clave y 500 por valor;
+# aquí un poco más cortas, que una clave de la ficha es un nombre de campo.
+MAX_CLAVE_FICHA = 40
+MAX_VALOR_FICHA = 500
+MAX_CAMPOS_FICHA = 25
+
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
@@ -52,11 +75,27 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "name": "update_ficha",
             "description": (
                 "Guarda o actualiza la ficha del lead en el CRM (merge: solo los "
-                "campos que mandes). Llámala en cuanto descubras un dato nuevo."
+                "campos que mandes). Llámala EN EL MISMO TURNO en que el lead te "
+                "da un dato nuevo, junto con tu respuesta. Los datos van en "
+                "`campos`, con claves libres en snake_case: usa EXACTAMENTE las "
+                "claves que piden las instrucciones del negocio (p. ej. si piden "
+                "guardar «forma de pago», la clave es forma_pago); si no dicen "
+                "ninguna, inventa una corta y clara. Valores: texto breve, número "
+                "o true/false. Las demás propiedades son opcionales y solo si "
+                "aplican al negocio."
             ),
             "parameters": {
                 "type": "object",
+                "additionalProperties": FICHA_VALOR,
                 "properties": {
+                    "campos": {
+                        "type": "object",
+                        "description": (
+                            "Los datos del lead: {clave_snake_case: valor}. "
+                            "Ejemplo: {\"nombre\": \"Ana\", \"ciudad\": \"Cali\"}"
+                        ),
+                        "additionalProperties": FICHA_VALOR,
+                    },
                     "rubro": {"type": "string"},
                     "rol": {
                         "type": "string",
@@ -453,6 +492,96 @@ def etapas_siguientes(context: dict[str, Any] | None) -> list[str]:
     ]
 
 
+_CLAVE_FICHA = re.compile(r"^[a-z][a-z0-9_]*$")
+
+
+def clave_ficha(cruda: Any) -> str | None:
+    """La clave en snake_case corto («FormaPago», «forma de pago» →
+    forma_pago / forma_de_pago), o None si no hay con qué hacer una."""
+    if not isinstance(cruda, str):
+        return None
+    k = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", cruda.strip())
+    k = re.sub(r"[^a-z0-9]+", "_", _sin_acentos(k)).strip("_")
+    if not k or len(k) > MAX_CLAVE_FICHA or not _CLAVE_FICHA.match(k):
+        return None
+    return k
+
+
+def valor_ficha(valor: Any) -> str | int | float | bool | None:
+    """Un escalar acotado, o None si el valor no se guarda."""
+    if isinstance(valor, bool):
+        return valor
+    if isinstance(valor, (int, float)):
+        return valor if math.isfinite(valor) else None
+    if isinstance(valor, list) and all(
+        isinstance(x, (str, int, float, bool)) for x in valor
+    ):
+        valor = ", ".join(str(x).strip() for x in valor if str(x).strip())
+    if isinstance(valor, str):
+        return valor.strip()[:MAX_VALOR_FICHA] or None
+    return None
+
+
+def _campos_sueltos(campos: Any) -> dict[str, Any] | None:
+    """`campos` como dict: tal cual, en JSON de texto o como lista de
+    `{clave, valor}` (la forma en que algunos modelos llenan un mapa)."""
+    if isinstance(campos, str):
+        try:
+            campos = json.loads(campos)
+        except ValueError:
+            return None
+    if isinstance(campos, dict):
+        return campos
+    if isinstance(campos, list):
+        out: dict[str, Any] = {}
+        for item in campos:
+            if not isinstance(item, dict):
+                return None
+            clave = item.get("clave", item.get("key"))
+            if not isinstance(clave, str):
+                return None
+            out[clave] = item.get("valor", item.get("value"))
+        return out
+    return None
+
+
+def limpiar_ficha(args: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Los argumentos de update_ficha → (parche para el CRM, claves descartadas).
+
+    Aplana `campos` (y cualquier objeto de primer nivel, p. ej. un `ficha`
+    anidado) sobre las propiedades sueltas. Claves a snake_case corto,
+    valores escalares acotados, a lo más MAX_CAMPOS_FICHA. Un `None` o un
+    "" no cuentan como descarte: es la propiedad que el modelo no llenó (y
+    en el CRM el "" tampoco borra). La clave
+    del candado de cierre no la escribe el modelo.
+    """
+    crudos: list[tuple[Any, Any]] = []
+    descartadas: list[str] = []
+    for k, v in args.items():
+        anidados = _campos_sueltos(v) if k == "campos" or isinstance(v, dict) else None
+        if anidados is not None:
+            crudos.extend(anidados.items())
+        elif k == "campos" and v is not None:
+            descartadas.append("campos")
+        else:
+            crudos.append((k, v))
+    ficha: dict[str, Any] = {}
+    for k, v in crudos:
+        if v is None or (isinstance(v, str) and not v.strip()):
+            continue
+        clave, valor = clave_ficha(k), valor_ficha(v)
+        if (
+            clave is None
+            or valor is None
+            or clave == FICHA_CIERRE
+            or (clave not in ficha and len(ficha) >= MAX_CAMPOS_FICHA)
+        ):
+            descartadas.append(str(k)[:MAX_CLAVE_FICHA])
+            continue
+        ficha[clave] = valor
+    return ficha, descartadas
+
+
 def con_mover_etapa(schemas: list[dict[str, Any]], etapas: list[str]) -> list[dict[str, Any]]:
     """El catálogo del turno más `move_stage` si hay a dónde mover."""
     return schemas + [MOVE_STAGE_SCHEMA] if etapas else schemas
@@ -767,12 +896,26 @@ class ToolRuntime:
             }
 
     async def _update_ficha(self, args: dict[str, Any]) -> dict[str, Any]:
-        # Tolera el drift del LLM: manda lo que haya, el CRM normaliza flojo.
-        ficha = {k: v for k, v in args.items() if v is not None}
+        # Tolera el drift del LLM: se guarda lo que se entienda y se le dice
+        # qué no, para que lo corrija en la siguiente llamada.
+        ficha, descartadas = limpiar_ficha(args)
         if not ficha:
+            if descartadas:
+                return {
+                    "ok": False,
+                    "error": "sin_campos_validos",
+                    "descartadas": descartadas,
+                    "detalle": (
+                        "manda los datos en `campos` con claves snake_case "
+                        "y valores de texto, número o true/false"
+                    ),
+                }
             return {"ok": True, "nota": "sin campos nuevos"}
         await self._ctx.crm.put_ficha(self._crm_conv_id, ficha)
-        return {"ok": True}
+        out: dict[str, Any] = {"ok": True, "guardado": sorted(ficha)}
+        if descartadas:
+            out["descartadas"] = descartadas
+        return out
 
     async def _move_stage(self, args: dict[str, Any]) -> dict[str, Any]:
         etapa = str(args.get("etapa") or "").strip()
