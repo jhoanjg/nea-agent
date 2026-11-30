@@ -249,6 +249,7 @@ def test_el_mapeo_de_pending_send_no_se_deja_ninguna_columna():
         "organization_id": "org_a",
         "organization_slug": "negocio-a",
         "dispatch_id": "dsp_1",
+        "archivo_id": "ar_menu",
     }
     pendiente = _pending_send_desde_fila(fila)
 

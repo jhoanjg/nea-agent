@@ -39,6 +39,7 @@ def _conv_from_row(row: asyncpg.Record) -> Conversation:
         last_inbound_at=row["last_inbound_at"],
         stalled_at=row["stalled_at"],
         stall_since_message_id=row["stall_since_message_id"],
+        archivos_enviados=list(row["archivos_enviados"] or []),
         organization_id=row["organization_id"],
         organization_slug=row["organization_slug"],
     )
@@ -70,6 +71,7 @@ def _pending_send_desde_fila(row: Any) -> PendingSend:
         organization_id=row["organization_id"],
         organization_slug=row["organization_slug"],
         dispatch_id=row["dispatch_id"],
+        archivo_id=row["archivo_id"],
     )
 
 
@@ -203,7 +205,7 @@ class PgStore(PgDispatchStore):
                     SET phase = 'descubrimiento', greeted = FALSE,
                         media_notice_sent = FALSE, followup_due_at = NULL,
                         followup_sent = FALSE, stalled_at = NULL,
-                        updated_at = now()
+                        archivos_enviados = '{}', updated_at = now()
                     WHERE id = $1
                     """,
                     conversation_id,
@@ -325,13 +327,14 @@ class PgStore(PgDispatchStore):
         organization_id: str = "",
         organization_slug: str = "",
         dispatch_id: str = "",
+        archivo_id: str = "",
     ) -> int:
         row = await self.pool.fetchrow(
             """
             INSERT INTO pending_send
               (conversation_id, crm_conversation_id, content,
-               organization_id, organization_slug, dispatch_id)
-            VALUES ($1, $2, $3, $4, $5, $6) RETURNING id
+               organization_id, organization_slug, dispatch_id, archivo_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id
             """,
             conversation_id,
             crm_conversation_id,
@@ -339,6 +342,7 @@ class PgStore(PgDispatchStore):
             organization_id,
             organization_slug,
             dispatch_id,
+            archivo_id,
         )
         assert row is not None
         return row["id"]

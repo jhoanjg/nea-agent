@@ -38,6 +38,7 @@ COLUMNAS_DE_CONVERSACION = frozenset(
         "last_inbound_at",
         "stalled_at",
         "stall_since_message_id",
+        "archivos_enviados",
     }
 )
 
@@ -70,6 +71,9 @@ class Conversation:
     # El candado cuenta solo los mensajes con id mayor a este: se mueve al
     # reabrir, para que el hilo viejo no vuelva a disparar el cierre.
     stall_since_message_id: int = 0
+    # Los archivos del negocio que ya se le mandaron (ids del perfil, 009).
+    # `enviar_archivo` no repite uno salvo que el cliente lo pida.
+    archivos_enviados: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -113,6 +117,9 @@ class PendingSend:
     # Y qué despacho estaba contestando: el CRM lo exige al responder por el
     # cerebro, y cuando el worker despierta el turno ya no existe para dárselo.
     dispatch_id: str = ""
+    # 009 — Con valor, la fila es un archivo del negocio y `content` su pie de
+    # foto (puede ir vacío). Vacío = un mensaje de texto, lo de siempre.
+    archivo_id: str = ""
 
 
 @dataclass
@@ -212,6 +219,7 @@ class Store(Protocol):
         organization_id: str = "",
         organization_slug: str = "",
         dispatch_id: str = "",
+        archivo_id: str = "",
     ) -> int: ...
     async def due_pending_sends(self, now: datetime) -> list[PendingSend]: ...
     async def mark_pending_send_delivered(self, pending_id: int) -> None: ...
@@ -301,6 +309,7 @@ class MemoryStore(MemoryDispatchStore):
         conv.followup_due_at = None
         conv.followup_sent = False
         conv.stalled_at = None
+        conv.archivos_enviados = []
 
     async def forget_conversation(
         self, organization_id: str, wa_identity: str, crm_conversation_id: str
@@ -364,6 +373,7 @@ class MemoryStore(MemoryDispatchStore):
         organization_id: str = "",
         organization_slug: str = "",
         dispatch_id: str = "",
+        archivo_id: str = "",
     ) -> int:
         pid = next(self._ids)
         now = utcnow()
@@ -374,6 +384,7 @@ class MemoryStore(MemoryDispatchStore):
             organization_id=organization_id,
             organization_slug=organization_slug,
             dispatch_id=dispatch_id,
+            archivo_id=archivo_id,
         )
         return pid
 

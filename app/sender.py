@@ -75,7 +75,13 @@ class SenderWorker:
         if callable(registrar_despacho):
             registrar_despacho(item.crm_conversation_id, item.dispatch_id)
         try:
-            await ctx.crm.send_message(item.crm_conversation_id, item.content)
+            if item.archivo_id:
+                # 009 — un archivo del negocio; `content` es su pie de foto.
+                await ctx.crm.send_file(
+                    item.crm_conversation_id, item.archivo_id, item.content or None
+                )
+            else:
+                await ctx.crm.send_message(item.crm_conversation_id, item.content)
         except CrmConflict as exc:
             # ai_paused / window_closed: ya no procede — silencio respetuoso.
             logger.info(
@@ -100,8 +106,10 @@ class SenderWorker:
             )
             return
         await ctx.store.mark_pending_send_delivered(item.id)
-        # Al historial local: Nea debe recordar lo que (por fin) dijo.
-        await ctx.store.add_message(item.conversation_id, "assistant", item.content)
+        # Al historial local: Nea debe recordar lo que (por fin) dijo. De un
+        # archivo, su pie de foto: el archivo ya quedó anotado al encolarlo.
+        if item.content:
+            await ctx.store.add_message(item.conversation_id, "assistant", item.content)
         logger.info("sender: pending %d entregado", item.id)
 
     async def _handoff(self, ctx: AppContext, crm_conv_id: str) -> None:
