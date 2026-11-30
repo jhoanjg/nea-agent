@@ -4,6 +4,11 @@ Endpoints:
   GET  /api/bot/profile                               → agent profile + KB (404 = sin perfil)
   GET  /api/bot/context?conversationId=... (o ?waIdentity=...)
   POST /api/bot/messages   {conversationId, text}   → 409 ai_paused|window_closed
+  POST /api/bot/messages   {conversationId, archivoId, text?}
+                                                    → un archivo del negocio;
+                                                      404 archivo_no_encontrado,
+                                                      409 canal_sin_archivos|
+                                                      herramienta_apagada
   PUT  /api/bot/ficha      {conversationId, ficha}
   POST /api/bot/handoff    {conversationId, reason}
   GET  /api/bot/availability?conversationId=&limit=&perDay=&days=
@@ -181,6 +186,9 @@ def canonical_handoff_reason(reason: str | None) -> str:
 
 class CrmClient:
     media_path = "/api/bot/media/"
+    # ¿Sabe mandar los archivos del negocio (`archivoId` en /api/bot/messages)?
+    # El cliente de cloud dice que no: su superficie no lo tiene.
+    supports_archivos = True
     def __init__(
         self,
         base_url: str,
@@ -253,6 +261,33 @@ class CrmClient:
             raise CrmError(f"messages devolvió {resp.status_code}")
         data: dict[str, Any] = resp.json()
         return data
+
+    async def send_file(
+        self, conversation_id: str, archivo_id: str, text: str | None = None
+    ) -> dict[str, Any]:
+        """Manda un archivo que el negocio subió al CRM; `text` va de pie de foto.
+
+        Sin `text` la llave no viaja (es opcional en el contrato). Un "no" del
+        CRM (404 `archivo_no_encontrado`, 409 `canal_sin_archivos`,
+        `herramienta_apagada`, `ai_paused`…, o un 4xx de cuerpo) sube como
+        `CrmConflict` con su código: no se reintenta, porque no va a cambiar.
+        Red, 5xx y 429 son `CrmUnreachable`, como el texto.
+        """
+        cuerpo: dict[str, Any] = {"conversationId": conversation_id, "archivoId": archivo_id}
+        if text:
+            cuerpo["text"] = text
+        resp = await self._request("POST", "/api/bot/messages", json=cuerpo)
+        if resp.status_code in (200, 201):
+            data: dict[str, Any] = _payload(resp)
+            return data
+        if es_caida(resp.status_code):
+            raise CrmUnreachable(f"messages (archivo) devolvió {resp.status_code}")
+        if resp.status_code == 404:
+            codigo = _conflict_code(resp)
+            raise CrmConflict("archivo_no_encontrado" if codigo == "conflict" else codigo, _payload(resp))
+        if 400 <= resp.status_code < 500 and resp.status_code not in (401, 403):
+            raise CrmConflict(_conflict_code(resp), _payload(resp))
+        raise CrmError(f"messages (archivo) devolvió {resp.status_code}")
 
     async def put_ficha(
         self, conversation_id: str, ficha: dict[str, Any]

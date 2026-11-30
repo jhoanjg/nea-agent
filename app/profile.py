@@ -59,6 +59,10 @@ class BusinessProfile:
     # brief local): Nea usa `LLM_MODEL`.
     llm_path: str | None = None
     llm_model: str | None = None
+    # Archivos que el negocio subió al CRM y el agente puede mandar (imágenes y
+    # PDF): `[{id, nombre, descripcion, tipo}]`. Vacía = la herramienta
+    # `enviar_archivo` no existe (un CRM anterior no manda la llave).
+    archivos: list[dict[str, str]] = field(default_factory=list)
 
     def permite(self, clave: str) -> bool:
         """¿Está encendida esta herramienta? `escalar` siempre lo está: es la
@@ -94,8 +98,44 @@ def profile_from_payload(payload: dict[str, Any], default_name: str) -> Business
         resources=resources,
         role=str(prof.get("role") or "calificador"),
         tools=_herramientas(prof.get("tools")),
+        archivos=archivos_del_perfil(payload.get("archivos")),
         **_ia(payload.get("llm")),
     )
+
+
+TIPOS_DE_ARCHIVO = frozenset({"imagen", "documento"})
+
+
+def archivos_del_perfil(valor: Any) -> list[dict[str, str]]:
+    """La llave `archivos` del perfil, tolerante: lo mal formado se descarta.
+
+    Ausente o que no es lista (un CRM anterior) = ninguno. Un archivo sin id o
+    sin nombre no se puede ofrecer; un `tipo` desconocido se descarta entero,
+    porque no se sabe si el canal lo acepta. Un id repetido cuenta una vez.
+    """
+    if not isinstance(valor, list):
+        return []
+    out: list[dict[str, str]] = []
+    vistos: set[str] = set()
+    for a in valor:
+        if not isinstance(a, dict):
+            continue
+        id_, nombre, tipo = a.get("id"), a.get("nombre"), a.get("tipo")
+        if not (isinstance(id_, str) and id_.strip() and isinstance(nombre, str) and nombre.strip()):
+            continue
+        if tipo not in TIPOS_DE_ARCHIVO or id_.strip() in vistos:
+            continue
+        desc = a.get("descripcion")
+        vistos.add(id_.strip())
+        out.append(
+            {
+                "id": id_.strip(),
+                "nombre": nombre.strip(),
+                "descripcion": desc.strip() if isinstance(desc, str) else "",
+                "tipo": tipo,
+            }
+        )
+    return out
 
 
 def _ia(valor: Any) -> dict[str, str | None]:

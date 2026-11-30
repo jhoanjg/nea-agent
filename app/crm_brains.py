@@ -80,6 +80,10 @@ RUTAS_POR_PREFIJO = {
 
 class BrainsCrmClient(CrmClient):
     media_path = "/api/brains/media/"
+    # Los archivos del negocio (`archivoId`) son del contrato de `/api/bot/*`;
+    # `/api/brains/messages` no los conoce todavía. Sin esto la herramienta no
+    # se ofrece en cloud (ni en el ensayo, que lee por aquí).
+    supports_archivos = False
     def __init__(
         self,
         base_url: str,
@@ -278,6 +282,17 @@ class BrainsCrmClient(CrmClient):
             raise CrmError(f"messages devolvió {resp.status_code}")
         data: dict[str, Any] = resp.json()
         return data
+
+    async def send_file(
+        self, conversation_id: str, archivo_id: str, text: str | None = None
+    ) -> dict[str, Any]:
+        """Esta superficie no manda archivos: un "no" que no se reintenta.
+
+        No debería llamarse nunca (`supports_archivos` es False), pero heredar el
+        de la raíz mandaría `archivoId` a `/api/brains/messages`, que lo
+        rechazaría sin `dispatchId` o, peor, mandaría solo el texto.
+        """
+        raise CrmConflict("canal_sin_archivos")
 
     async def post_handoff(self, conversation_id: str, reason: str | None = None) -> None:
         """Como el de la raíz, pero con los motivos que solo Cloud conoce."""
@@ -501,6 +516,9 @@ def _perfil_desde_contexto(data: dict[str, Any]) -> dict[str, Any]:
         # que el agente puede compartir). Lista vacía en vez de omitirla: el
         # consumidor ya la trata como opcional.
         "resources": [],
+        # Ni los archivos del negocio: viven en `GET /api/bot/profile`, y esta
+        # superficie no sabe mandarlos (ver `supports_archivos`).
+        "archivos": [],
     }
 
 
