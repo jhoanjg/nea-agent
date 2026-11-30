@@ -26,6 +26,19 @@ cerebro conversacional.
 - **Multimedia**: transcribe notas de voz (Whisper), ve imágenes, extrae texto
   de documentos, entiende ubicaciones y stickers. Lo que no puede abrir, lo
   dice con honestidad.
+- **Manda los archivos del negocio**: las imágenes y los PDF que el dueño
+  subió en Vocero (el menú, la foto de la fachada) llegan en `archivos` de
+  `GET /api/bot/profile`, y el modelo los manda con la herramienta
+  `enviar_archivo` (`POST /api/bot/messages` con `archivoId` y un `text`
+  opcional de pie de foto) cuando la descripción lo indica o el cliente lo
+  pide. Solo los de la lista: un id que no está en el perfil no sale de Nea.
+  No repite un archivo en la conversación salvo que se lo pidan
+  (`archivos_enviados`, migración 009). Un «no» del CRM (404
+  `archivo_no_encontrado`, 409 `canal_sin_archivos` o `herramienta_apagada`)
+  no se reintenta y el modelo sigue por texto; la red caída va a
+  `pending_send`, como el texto. Se apaga desde el CRM con la clave
+  `archivos`. En modo cloud no se ofrece: `/api/brains/*` todavía no manda
+  archivos.
 - **Sabe escalar**: pide humano → handoff a la primera; 3 mensajes hostiles
   seguidos → cierre digno + alerta interna (conteo determinista, no depende
   del humor del LLM); duda fuera del conocimiento aprobado → handoff, no
@@ -338,6 +351,11 @@ cliente (como hace `scripts/e2e_contra_raiz.py`).
   propósito: en producción la allowlist va vacía para atender a todos los
   leads, y si el comando colgara de ella no habría forma de resetear sin
   dejar de atenderlos.
+- `scripts/autoprueba_archivos.py` corre cuatro conversaciones de
+  `enviar_archivo` con el modelo real y el CRM simulado (nada sale a
+  WhatsApp): pedir el menú, pedir uno que no existe, pedir que se reenvíe y un
+  canal sin archivos. La llave va en `LLM_API_KEY` (y `LLM_BASE_URL`,
+  `LLM_MODEL` si no es OpenAI).
 - `selftest/evolution.py` es un harness opcional para mandar WhatsApp reales
   desde una línea tester vía [Evolution API](https://doc.evolution-api.com/),
   con pausas mínimas, tope de mensajes y kill-switch de archivo.

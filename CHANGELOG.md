@@ -8,6 +8,21 @@ Qué cambia en cada versión de Nea y qué hacer al actualizar. Cada tag
 
 ### Nuevo
 
+- **Enviar archivos del negocio** (imágenes y PDF que el dueño subió a
+  Vocero). Si `GET /api/bot/profile` trae `archivos`
+  (`[{id, nombre, descripcion, tipo: "imagen"|"documento"}]`) y la clave
+  `archivos` está encendida, el modelo tiene `enviar_archivo(archivo_id,
+  texto?, reenviar?)` y el prompt una sección «Archivos que puedes enviar».
+  Sale por `POST /api/bot/messages` con `archivoId` y `text` opcional (pie de
+  foto). Nea valida el id contra el perfil antes de llamar al CRM, no manda
+  dos veces el mismo en una conversación salvo que el cliente lo pida, y no
+  repite el pie de foto como mensaje. 404 `archivo_no_encontrado` y 409
+  (`canal_sin_archivos`, `herramienta_apagada`, `ai_paused`…) no se
+  reintentan: el modelo sigue por texto, sin decir que lo mandó. La red caída
+  se reintenta y va a `pending_send`. Sin `archivos` (un CRM anterior) nada
+  cambia. En modo cloud y en el ensayo no se ofrece.
+  **Al actualizar**: la migración `009_archivos.sql` (aditiva) corre sola al
+  arrancar. Sin variables nuevas.
 - **Fuentes de consulta** (vocerocrm-cloud 243). Si el contexto trae
   `sources` (el catálogo, la lista de precios o las existencias que el
   negocio subió al CRM), el modelo tiene `consultar_fuente` y el prompt le

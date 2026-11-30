@@ -30,6 +30,7 @@ idempotentes al arranque · httpx (CRM y OpenAI) · pytest + respx · Docker
 | Seguimiento | `app/followup.py` |
 | Lo que dijo el equipo mientras la IA estaba en pausa (`humanAttention`, vocerocrm-cloud 238) | `app/atencion_humana.py` — sin el campo el prompt no cambia |
 | Lo que el lead ve en WhatsApp (Markdown → WhatsApp) | `app/formato.py` |
+| Mandar los archivos del negocio (imágenes y PDF del perfil) | `enviar_archivo` en `app/tools.py` · `send_file` en `app/crm.py` · `archivos_enviados` (migración 009) |
 | El candado de cierre (conversación sin rumbo) | `app/stall.py` + gate 1.5 de `app/turn.py` |
 | `/health` (versión, commit, modo, `llm`, webhook de Meta) | `app/main.py` · `app/version.py` |
 | Tablas en un esquema propio (`DATABASE_SCHEMA`) | `app/db.py` (`PgStore.connect`) |
@@ -113,6 +114,11 @@ idempotentes al arranque · httpx (CRM y OpenAI) · pytest + respx · Docker
   (`app/agenda.py`): encender o apagar la bandera en el CRM llega sin
   reiniciar Nea. Sin agenda no se le enseñan al modelo las herramientas de
   agendar y el prompt se lo dice.
+- **Un archivo solo sale si está en el perfil.** `enviar_archivo` valida el
+  id contra `archivos` de `/api/bot/profile` ANTES de llamar al CRM, y no
+  repite uno en la conversación salvo `reenviar=true`. Sin archivos, con la
+  clave `archivos` apagada o en cloud (`supports_archivos = False`), la
+  herramienta no existe.
 - **No se ofrece lo que no hay con qué hacer.** Los recordatorios de la cita
   existen solo con la agenda v2 de Vocero Cloud (`supports_agenda_v2`): sin
   ella, `book_session` no lleva `recordatorios_aceptados` y el prompt dice que
