@@ -186,6 +186,9 @@ def canonical_handoff_reason(reason: str | None) -> str:
 
 class CrmClient:
     media_path = "/api/bot/media/"
+    # 087 F2 — ¿Sabe etiquetar y pasar a un equipo (`/api/bot/labels|team`)?
+    # Cloud no: su superficie no tiene esas rutas.
+    supports_organizar = True
     # ¿Sabe mandar los archivos del negocio (`archivoId` en /api/bot/messages)?
     # El cliente de cloud dice que no: su superficie no lo tiene.
     supports_archivos = True
@@ -302,25 +305,70 @@ class CrmClient:
         data: dict[str, Any] = resp.json()
         return data
 
-    async def move_stage(self, conversation_id: str, stage: str) -> dict[str, Any]:
+    async def move_stage(
+        self, conversation_id: str, stage: str, motivo: str | None = None
+    ) -> dict[str, Any]:
         """038 — Mueve al lead a una etapa siguiente (`POST /api/bot/stage`).
 
         El 409 (`etapa_no_permitida`, `herramienta_apagada`, `ai_paused`) y el
         422 (`etapa_desconocida`) suben como `CrmConflict` con el sobre de
         error: su mensaje trae las etapas válidas, y es lo que el modelo
         necesita para corregirse en el mismo turno.
+
+        `motivo` (contrato «cliente perdido»): la etiqueta que explica por qué
+        se pierde, obligatoria si `stage` es de las perdidas (422
+        `motivo_requerido` / `etiqueta_desconocida`). Sin él la llave no viaja.
         """
-        resp = await self._request(
-            "POST",
-            "/api/bot/stage",
-            json={"conversationId": conversation_id, "stage": stage},
-        )
+        cuerpo: dict[str, Any] = {"conversationId": conversation_id, "stage": stage}
+        if motivo:
+            cuerpo["motivo"] = motivo
+        resp = await self._request("POST", "/api/bot/stage", json=cuerpo)
         if resp.status_code in (409, 422):
             raise CrmConflict(_conflict_code(resp), _payload(resp))
         if resp.status_code != 200:
             raise CrmError(f"stage devolvió {resp.status_code}")
         data: dict[str, Any] = resp.json()
         return data
+
+    async def post_labels(
+        self,
+        conversation_id: str,
+        add: list[str] | None = None,
+        remove: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """087 F2 — Pone o quita etiquetas del negocio (`POST /api/bot/labels`).
+
+        Una lista vacía no viaja. 409 (`herramienta_apagada`,
+        `numero_observacion`) y 422 (`etiqueta_desconocida`,
+        `tope_etiquetas_conversacion`) suben como `CrmConflict`: un "no" que
+        no se reintenta.
+        """
+        cuerpo: dict[str, Any] = {"conversationId": conversation_id}
+        if add:
+            cuerpo["add"] = add
+        if remove:
+            cuerpo["remove"] = remove
+        return await self._organizar("/api/bot/labels", cuerpo)
+
+    async def post_team(self, conversation_id: str, team: str) -> dict[str, Any]:
+        """087 F2 — Pasa la conversación a un equipo (`POST /api/bot/team`).
+
+        409 `ai_paused` aquí es que una persona ya la lleva: no se insiste.
+        """
+        return await self._organizar(
+            "/api/bot/team", {"conversationId": conversation_id, "team": team}
+        )
+
+    async def _organizar(self, ruta: str, cuerpo: dict[str, Any]) -> dict[str, Any]:
+        resp = await self._request("POST", ruta, json=cuerpo)
+        if resp.status_code == 200:
+            data: dict[str, Any] = _payload(resp)
+            return data
+        if es_caida(resp.status_code):
+            raise CrmUnreachable(f"{ruta} devolvió {resp.status_code}")
+        if resp.status_code in (404, 409, 422):
+            raise CrmConflict(_conflict_code(resp), _payload(resp))
+        raise CrmError(f"{ruta} devolvió {resp.status_code}")
 
     async def post_handoff(self, conversation_id: str, reason: str | None = None) -> None:
         resp = await self._request(

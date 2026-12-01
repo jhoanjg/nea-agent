@@ -63,6 +63,11 @@ class BusinessProfile:
     # PDF): `[{id, nombre, descripcion, tipo}]`. Vacía = la herramienta
     # `enviar_archivo` no existe (un CRM anterior no manda la llave).
     archivos: list[dict[str, str]] = field(default_factory=list)
+    # 087 F2 — Etiquetas y equipos del negocio (`labels` y `teams` del
+    # perfil): `[{name, description}]`. Vacías = un CRM anterior; sin ellas no
+    # hay `etiquetar_conversacion`, `asignar_equipo` ni `marcar_perdido`.
+    labels: list[dict[str, str]] = field(default_factory=list)
+    teams: list[dict[str, str]] = field(default_factory=list)
 
     def permite(self, clave: str) -> bool:
         """¿Está encendida esta herramienta? `escalar` siempre lo está: es la
@@ -99,11 +104,38 @@ def profile_from_payload(payload: dict[str, Any], default_name: str) -> Business
         role=str(prof.get("role") or "calificador"),
         tools=_herramientas(prof.get("tools")),
         archivos=archivos_del_perfil(payload.get("archivos")),
+        labels=nombrados_del_perfil(payload.get("labels")),
+        teams=nombrados_del_perfil(payload.get("teams")),
         **_ia(payload.get("llm")),
     )
 
 
 TIPOS_DE_ARCHIVO = frozenset({"imagen", "documento"})
+
+
+def nombrados_del_perfil(valor: Any) -> list[dict[str, str]]:
+    """`labels` o `teams` del perfil (087 F2): `[{name, description}]`.
+
+    Ausente o que no es lista (un CRM anterior) = ninguno. Sin nombre no se
+    puede pedir; un nombre repetido cuenta una vez (el CRM lo resuelve por
+    nombre, y un enum no admite repetidos).
+    """
+    if not isinstance(valor, list):
+        return []
+    out: list[dict[str, str]] = []
+    vistos: set[str] = set()
+    for x in valor:
+        if not isinstance(x, dict):
+            continue
+        nombre = x.get("name")
+        if not isinstance(nombre, str) or not nombre.strip() or nombre.strip() in vistos:
+            continue
+        desc = x.get("description")
+        vistos.add(nombre.strip())
+        out.append(
+            {"name": nombre.strip(), "description": desc.strip() if isinstance(desc, str) else ""}
+        )
+    return out
 
 
 def archivos_del_perfil(valor: Any) -> list[dict[str, str]]:

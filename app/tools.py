@@ -463,6 +463,180 @@ def _sin_acentos(texto: str) -> str:
     )
 
 
+# 087 F2 — Organizar: etiquetar y pasar a un equipo. Solo con la clave
+# `organizar` encendida, un CRM que tenga las rutas (`supports_organizar`) y
+# etiquetas o equipos en el perfil. Los nombres van como `enum`: el modelo no
+# puede pedir uno que el negocio no tiene (el CRM nunca crea ninguno).
+def organizar_disponible(
+    profile: Any, crm: Any
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """(etiquetas, equipos) que se le ofrecen al modelo en ESTE turno."""
+    permite = getattr(profile, "permite", None)
+    if callable(permite) and not permite("organizar"):
+        return [], []
+    # `is True`: un doble de pruebas que contesta cualquier atributo no cuenta.
+    if getattr(crm, "supports_organizar", False) is not True:
+        return [], []
+    return list(getattr(profile, "labels", None) or []), list(
+        getattr(profile, "teams", None) or []
+    )
+
+
+def _lista_nombrada(items: list[dict[str, str]]) -> str:
+    return "\n".join(
+        f"- {x['name']}" + (f" — {x['description']}" if x["description"] else "")
+        for x in items
+    )
+
+
+def schema_etiquetar(etiquetas: list[dict[str, str]]) -> dict[str, Any]:
+    nombres = {"type": "string", "enum": [e["name"] for e in etiquetas]}
+    return {
+        "type": "function",
+        "function": {
+            "name": "etiquetar_conversacion",
+            "description": (
+                "Pone o quita etiquetas del negocio a esta conversación. Solo las "
+                "de la lista; nunca inventes una. Es interno: no se lo anuncies "
+                "al cliente. Etiquetas:\n" + _lista_nombrada(etiquetas)
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "add": {
+                        "type": "array",
+                        "items": nombres,
+                        "description": "Nombres de etiquetas a poner",
+                    },
+                    "remove": {
+                        "type": "array",
+                        "items": dict(nombres),
+                        "description": "Nombres de etiquetas a quitar",
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+def schema_asignar_equipo(equipos: list[dict[str, str]]) -> dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": "asignar_equipo",
+            "description": (
+                "Pasa esta conversación al equipo del negocio que corresponde. Si "
+                "vas a pasarla a una persona, hazlo ANTES de escalar (handoff). Es "
+                "interno: no se lo anuncies al cliente. Equipos:\n"
+                + _lista_nombrada(equipos)
+            ),
+            "parameters": {
+                "type": "object",
+                "required": ["team"],
+                "properties": {
+                    "team": {
+                        "type": "string",
+                        "enum": [e["name"] for e in equipos],
+                        "description": "Nombre del equipo, tal como viene en la lista",
+                    }
+                },
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+def con_organizar(
+    schemas: list[dict[str, Any]],
+    etiquetas: list[dict[str, str]],
+    equipos: list[dict[str, str]],
+) -> list[dict[str, Any]]:
+    """El catálogo del turno más las herramientas de organizar que apliquen."""
+    extra = ([schema_etiquetar(etiquetas)] if etiquetas else []) + (
+        [schema_asignar_equipo(equipos)] if equipos else []
+    )
+    return schemas + extra
+
+
+# Contrato «cliente perdido con motivo» — `lead.lostStages` del contexto
+# (etapas kind "lost") y el motivo como etiqueta del negocio. Con la clave
+# `etapa`, como move_stage. Un CRM viejo no manda `lostStages` (o el perfil no
+# trae etiquetas): la herramienta no existe.
+def etapas_perdidas(context: dict[str, Any] | None) -> list[dict[str, str]]:
+    """`lead.lostStages` del contexto: `[{id, name}]`; vacía si no vienen."""
+    lead = (context or {}).get("lead") or {}
+    crudas = lead.get("lostStages") if isinstance(lead, dict) else None
+    if not isinstance(crudas, list):
+        return []
+    out: list[dict[str, str]] = []
+    for e in crudas:
+        if not isinstance(e, dict):
+            continue
+        id_, name = e.get("id"), e.get("name")
+        if isinstance(id_, str) and id_.strip() and isinstance(name, str) and name.strip():
+            out.append({"id": id_.strip(), "name": name.strip()})
+    return out
+
+
+def perdido_disponible(
+    context: dict[str, Any] | None, profile: Any
+) -> tuple[dict[str, str] | None, list[dict[str, str]]]:
+    """(la etapa perdida —la primera—, los motivos) o (None, []) si no aplica."""
+    perdidas = etapas_perdidas(context)
+    motivos = list(getattr(profile, "labels", None) or [])
+    permite = getattr(profile, "permite", None)
+    if not perdidas or not motivos or (callable(permite) and not permite("etapa")):
+        return None, []
+    return perdidas[0], motivos
+
+
+def schema_marcar_perdido(motivos: list[dict[str, str]]) -> dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": "marcar_perdido",
+            "description": (
+                "Marca al cliente como perdido en el pipeline del negocio, con el "
+                "motivo. Úsala SOLO cuando el cliente dijo claramente que ya no "
+                "quiere, que ya compró o que no puede. NUNCA por un silencio, por "
+                "dudar, por «lo pienso» ni por pedir tiempo. Es interna: no la "
+                "anuncies, y sigue respondiendo con amabilidad. Motivos:\n"
+                + _lista_nombrada(motivos)
+            ),
+            "parameters": {
+                "type": "object",
+                "required": ["motivo"],
+                "properties": {
+                    "motivo": {
+                        "type": "string",
+                        "enum": [m["name"] for m in motivos],
+                        "description": "La etiqueta que mejor explica por qué, tal cual en la lista",
+                    }
+                },
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+def con_marcar_perdido(
+    schemas: list[dict[str, Any]], motivos: list[dict[str, str]]
+) -> list[dict[str, Any]]:
+    return schemas + [schema_marcar_perdido(motivos)] if motivos else schemas
+
+
+def _nombre_de(valor: Any, items: list[dict[str, str]]) -> str | None:
+    """El nombre canónico de la lista (sin distinguir mayúsculas ni acentos)."""
+    if not isinstance(valor, str) or not valor.strip():
+        return None
+    buscado = _sin_acentos(valor.strip())
+    for x in items:
+        if _sin_acentos(x["name"]) == buscado:
+            return x["name"]
+    return None
+
+
 def resolver_profesional(valor: Any, profesionales: list[dict[str, str]]) -> dict[str, str] | None:
     """El profesional que pidió el modelo, por id o por nombre («Dra. Pérez», «perez»)."""
     if not isinstance(valor, str) or not valor.strip():
@@ -640,6 +814,9 @@ CLAVE_DE_HERRAMIENTA = {
     "route_out": "salida",
     "handoff": "escalar",
     "enviar_archivo": "archivos",
+    "etiquetar_conversacion": "organizar",
+    "asignar_equipo": "organizar",
+    "marcar_perdido": "etapa",
 }
 
 
@@ -835,8 +1012,23 @@ class ToolRuntime:
         profesionales: list[dict[str, str]] | None = None,
         fuentes: list[dict[str, str]] | None = None,
         archivos: list[dict[str, str]] | None = None,
+        etiquetas: list[dict[str, str]] | None = None,
+        equipos: list[dict[str, str]] | None = None,
+        perdida: dict[str, str] | None = None,
+        motivos_perdido: list[dict[str, str]] | None = None,
     ) -> None:
         self._ctx = ctx
+        # 087 F2 — etiquetas y equipos que puede usar (`organizar_disponible`).
+        # Un 409/422 del CRM vacía la lista: la herramienta desaparece del
+        # resto del turno y no se reintenta.
+        self.etiquetas: list[dict[str, str]] = list(etiquetas or [])
+        self.equipos: list[dict[str, str]] = list(equipos or [])
+        # Contrato «cliente perdido»: la etapa perdida (la primera de
+        # `lead.lostStages`) y los motivos (etiquetas del perfil).
+        self.perdida: dict[str, str] | None = perdida
+        self.motivos_perdido: list[dict[str, str]] = list(motivos_perdido or []) if perdida else []
+        # Efecto observable: el motivo con el que se marcó perdido.
+        self.marcado_perdido: str | None = None
         # Los archivos del negocio que puede mandar (`archivos` del perfil, ya
         # filtrados por `archivos_disponibles`). Si el CRM dice que por aquí no
         # se puede, se vacía y la herramienta desaparece del resto del turno.
@@ -902,6 +1094,12 @@ class ToolRuntime:
                 return await self._consultar_fuente(args)
             if name == "enviar_archivo":
                 return await self._enviar_archivo(args)
+            if name == "etiquetar_conversacion" and self.etiquetas:
+                return await self._etiquetar(args)
+            if name == "asignar_equipo" and self.equipos:
+                return await self._asignar_equipo(args)
+            if name == "marcar_perdido" and self.motivos_perdido:
+                return await self._marcar_perdido(args)
             logger.warning("tools: herramienta desconocida %r", name)
             return {"ok": False, "error": f"herramienta desconocida: {name}"}
         except CrmError as exc:
@@ -949,6 +1147,101 @@ class ToolRuntime:
         movida = ((data or {}).get("lead") or {}).get("stageName") or etapa
         self.etapa_movida = movida
         return {"ok": True, "etapa": movida, "nota": "hecho; no se lo anuncies al lead"}
+
+    def _no_reintentes(self, exc: CrmConflict, organizar: bool = True) -> dict[str, Any]:
+        """Un "no" del CRM (409/422): se le dice al modelo y no se reintenta."""
+        error = exc.payload.get("error")
+        detalle = error.get("message") if isinstance(error, dict) else None
+        if organizar and exc.code == "herramienta_apagada":
+            # Apagada en el CRM: las dos de organizar dejan de existir en
+            # este turno (el perfil se relee con su TTL).
+            self.etiquetas, self.equipos = [], []
+        return {
+            "ok": False,
+            "error": exc.code,
+            "detalle": (detalle or "no se pudo")
+            + " — no lo reintentes; sigue la conversación sin mencionarlo",
+        }
+
+    async def _etiquetar(self, args: dict[str, Any]) -> dict[str, Any]:
+        def pedidos(clave: str) -> tuple[list[str], list[str]]:
+            crudos = args.get(clave)
+            if isinstance(crudos, str):
+                crudos = [crudos]
+            if not isinstance(crudos, list):
+                return [], []
+            buenos: list[str] = []
+            malos: list[str] = []
+            for c in crudos:
+                nombre = _nombre_de(c, self.etiquetas)
+                if nombre is None:
+                    malos.append(str(c)[:100])
+                elif nombre not in buenos:
+                    buenos.append(nombre)
+            return buenos, malos
+
+        add, malos_add = pedidos("add")
+        remove, malos_remove = pedidos("remove")
+        desconocidas = malos_add + malos_remove
+        if desconocidas or not (add or remove):
+            # Ni se llama al CRM: el enum es la lista entera.
+            return {
+                "ok": False,
+                "error": "etiqueta_desconocida" if desconocidas else "sin_etiquetas",
+                "desconocidas": desconocidas,
+                "validas": [e["name"] for e in self.etiquetas],
+            }
+        try:
+            data = await self._ctx.crm.post_labels(self._crm_conv_id, add=add, remove=remove)
+        except CrmConflict as exc:
+            self.etiquetas = []
+            return self._no_reintentes(exc)
+        return {
+            "ok": True,
+            "etiquetas": (data or {}).get("labels"),
+            "nota": "hecho; no se lo anuncies al cliente",
+        }
+
+    async def _asignar_equipo(self, args: dict[str, Any]) -> dict[str, Any]:
+        equipo = _nombre_de(args.get("team"), self.equipos)
+        if equipo is None:
+            return {
+                "ok": False,
+                "error": "equipo_desconocido",
+                "validos": [e["name"] for e in self.equipos],
+            }
+        try:
+            data = await self._ctx.crm.post_team(self._crm_conv_id, equipo)
+        except CrmConflict as exc:
+            self.equipos = []
+            return self._no_reintentes(exc)
+        nombre = ((data or {}).get("team") or {}).get("name") or equipo
+        return {"ok": True, "equipo": nombre, "nota": "hecho; no se lo anuncies al cliente"}
+
+    async def _marcar_perdido(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self.marcado_perdido is not None:
+            return {"ok": True, "nota": "ya estaba marcado en este turno"}
+        motivo = _nombre_de(args.get("motivo"), self.motivos_perdido)
+        if motivo is None or self.perdida is None:
+            return {
+                "ok": False,
+                "error": "motivo_desconocido",
+                "validos": [m["name"] for m in self.motivos_perdido],
+            }
+        try:
+            data = await self._ctx.crm.move_stage(
+                self._crm_conv_id, self.perdida["id"], motivo=motivo
+            )
+        except CrmConflict as exc:
+            self.motivos_perdido = []
+            return self._no_reintentes(exc, organizar=False)
+        self.marcado_perdido = motivo
+        self.etapa_movida = ((data or {}).get("lead") or {}).get("stageName") or self.perdida["name"]
+        return {
+            "ok": True,
+            "etapa": self.etapa_movida,
+            "nota": "hecho; no se lo anuncies y sigue respondiendo con amabilidad, sin presionar",
+        }
 
     async def _propose_slots(self, args: dict[str, Any]) -> dict[str, Any]:
         fecha = _fecha_pedida(args.get("fecha"))

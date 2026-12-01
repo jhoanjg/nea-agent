@@ -85,6 +85,8 @@ class CrmDeEnsayo:
     # manda (ver `BrainsCrmClient.supports_archivos`). Va explícito porque
     # `__getattr__` revienta ante cualquier atributo que no esté aquí.
     supports_archivos = False
+    # Etiquetar y pasar a un equipo (087 F2) escriben en el CRM: un ensayo no.
+    supports_organizar = False
 
     # ---------------------------------------------------------- lectura ---
 

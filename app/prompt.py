@@ -492,6 +492,9 @@ def build_system_prompt(
     recordatorios: bool = False,
     canal: str | None = None,
     archivos: list[dict] | None = None,
+    etiquetas: list[dict] | None = None,
+    equipos: list[dict] | None = None,
+    motivos_perdido: list[dict] | None = None,
 ) -> str:
     """Chasis + perfil del negocio + bloque de contexto vivo de esta conversación.
 
@@ -501,6 +504,10 @@ def build_system_prompt(
 
     `archivos`: los archivos del negocio que se le ofrecen en este turno
     (`archivos_disponibles`, app/tools.py). Sin ellos no hay sección.
+
+    `etiquetas`, `equipos` (087 F2) y `motivos_perdido` (contrato «cliente
+    perdido»): lo que se le ofrece en este turno (`organizar_disponible`,
+    `perdido_disponible`). Vacíos —el seguimiento, un CRM viejo— no hay línea.
 
     `recordatorios`: ¿el CRM manda recordatorios de la cita? Solo la agenda v2
     de Vocero Cloud; el CRM raíz no. Sin la capacidad, el agente no los ofrece.
@@ -559,6 +566,7 @@ def build_system_prompt(
 
     lines.extend(_lineas_fuentes(context))
     lines.extend(_lineas_archivos(archivos, getattr(conv, "archivos_enviados", None)))
+    lines.extend(_lineas_organizar(etiquetas, equipos, motivos_perdido))
 
     contact = (context or {}).get("contact") or {}
     lead = (context or {}).get("lead") or {}
@@ -623,6 +631,51 @@ def build_system_prompt(
         + "\n"
         + "\n".join(lines)
     )
+
+
+def _nombres(items: list[dict]) -> str:
+    return "; ".join(
+        f"«{x['name']}»" + (f" ({x['description']})" if x.get("description") else "")
+        for x in items
+    )
+
+
+def _lineas_organizar(
+    etiquetas: list[dict] | None,
+    equipos: list[dict] | None,
+    motivos_perdido: list[dict] | None,
+) -> list[str]:
+    """Etiquetas, equipos y «cliente perdido»: solo lo que se ofrece en el turno.
+
+    Todo es interno. La descripción la escribe el dueño («cuándo usarla», «qué
+    atiende»): es el criterio. El de perdido es del chasis porque el error
+    caro es marcar perdido a quien solo dudó o se quedó callado.
+    """
+    out: list[str] = []
+    if etiquetas:
+        out.append(
+            "- Etiquetas del negocio (etiquetar_conversacion): "
+            + _nombres(etiquetas)
+            + ". Ponlas o quítalas cuando su descripción lo indique; solo esas, "
+            "nunca inventes otra. Es interno: no se lo anuncies al cliente."
+        )
+    if equipos:
+        out.append(
+            "- Equipos del negocio (asignar_equipo): "
+            + _nombres(equipos)
+            + ". Si vas a pasar la conversación a una persona, primero asígnala "
+            "al equipo que corresponde y después haz handoff. Es interno: no se "
+            "lo anuncies al cliente."
+        )
+    if motivos_perdido:
+        out.append(
+            "- Cliente perdido (marcar_perdido): llámala SOLO si el cliente dice "
+            "claramente que ya no quiere, que ya compró o que no puede, con el "
+            "motivo de la lista que mejor lo explique. NUNCA por un silencio, "
+            "por dudar, por «lo pienso» o por pedir tiempo. Es interna: no la "
+            "anuncies, y sigue respondiendo con amabilidad, sin presionar."
+        )
+    return out
 
 
 FOLLOWUP_INSTRUCTION = (

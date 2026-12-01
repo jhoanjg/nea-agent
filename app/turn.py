@@ -54,6 +54,10 @@ from app.tools import (
     con_consultar_fuente,
     archivos_disponibles,
     con_enviar_archivo,
+    con_marcar_perdido,
+    con_organizar,
+    organizar_disponible,
+    perdido_disponible,
     solo_encendidas,
     tool_schemas,
 )
@@ -499,6 +503,10 @@ async def _responder(
     # Los archivos que el negocio subió y este CRM sabe mandar (con la clave
     # `archivos` encendida). Sin ninguno, ni herramienta ni sección del prompt.
     archivos = archivos_disponibles(profile, ctx.crm)
+    # 087 F2 y «cliente perdido»: lo mismo con etiquetas, equipos y la etapa
+    # perdida. Sin ellos (un CRM viejo, la clave apagada) no existen.
+    etiquetas, equipos = organizar_disponible(profile, ctx.crm)
+    perdida, motivos_perdido = perdido_disponible(context, profile)
     system = build_system_prompt(
         profile=profile,
         context=context,
@@ -510,6 +518,9 @@ async def _responder(
         recordatorios=bool(getattr(ctx.crm, "supports_agenda_v2", False)),
         canal=next((m.channel for m in inbound if m.channel), None),
         archivos=archivos,
+        etiquetas=etiquetas,
+        equipos=equipos,
+        motivos_perdido=motivos_perdido,
     )
     if turno.atencion_humana:
         # vocerocrm-cloud 238: vuelve tras una persona del equipo. Sin el campo
@@ -585,6 +596,10 @@ async def _responder(
         profesionales=profesionales_del_contexto(context),
         fuentes=fuentes_del_contexto(context),
         archivos=archivos,
+        etiquetas=etiquetas,
+        equipos=equipos,
+        perdida=perdida,
+        motivos_perdido=motivos_perdido,
     )
     try:
         final_text = await _tool_loop(ctx, messages, runtime)
@@ -748,15 +763,24 @@ async def _responder(
         updates["phase"] = "cerrada"
         updates["cerrada_por"] = "sin_rumbo"
         updates["followup_due_at"] = None
-    elif runtime.handoff_reason is not None or runtime.booked or runtime.routed_out:
+    elif (
+        runtime.handoff_reason is not None
+        or runtime.booked
+        or runtime.routed_out
+        or getattr(runtime, "marcado_perdido", None)
+    ):
         updates["phase"] = "cerrada"
-        # Cita o route_out mandan sobre un handoff del mismo turno: solo la
-        # cerrada por un handoff se reabre cuando la IA vuelve.
+        # Cita, route_out o cliente perdido mandan sobre un handoff del mismo
+        # turno: solo la cerrada por un handoff se reabre cuando la IA vuelve.
+        # Perdido (ya compró, ya no quiere) cierra sin seguimiento: el
+        # «¿seguimos?» a quien dijo que no sería insistir.
         updates["cerrada_por"] = (
             "booked"
             if runtime.booked
             else "route_out"
             if runtime.routed_out
+            else "perdido"
+            if getattr(runtime, "marcado_perdido", None)
             else f"handoff:{canonical_handoff_reason(runtime.handoff_reason)}"
         )
         updates["followup_due_at"] = None
@@ -1069,17 +1093,24 @@ async def _tool_loop(
             messages,
             tools=con_consultar_fuente(
                 solo_encendidas(
-                    con_enviar_archivo(
-                        con_mover_etapa(
-                            tool_schemas(
-                                ctx.agenda_enabled,
-                                bool(getattr(ctx.crm, "supports_agenda_v2", False)),
-                                bool(getattr(ctx.crm, "supports_coordination", False)),
+                    con_marcar_perdido(
+                        con_organizar(
+                            con_enviar_archivo(
+                                con_mover_etapa(
+                                    tool_schemas(
+                                        ctx.agenda_enabled,
+                                        bool(getattr(ctx.crm, "supports_agenda_v2", False)),
+                                        bool(getattr(ctx.crm, "supports_coordination", False)),
+                                    ),
+                                    getattr(runtime, "etapas", []),
+                                ),
+                                getattr(runtime, "archivos", []),
+                                _enviados(runtime),
                             ),
-                            getattr(runtime, "etapas", []),
+                            getattr(runtime, "etiquetas", []),
+                            getattr(runtime, "equipos", []),
                         ),
-                        getattr(runtime, "archivos", []),
-                        _enviados(runtime),
+                        getattr(runtime, "motivos_perdido", []),
                     ),
                     getattr(runtime, "_profile", None),
                 ),

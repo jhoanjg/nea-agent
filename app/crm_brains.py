@@ -84,6 +84,9 @@ class BrainsCrmClient(CrmClient):
     # `/api/brains/messages` no los conoce todavía. Sin esto la herramienta no
     # se ofrece en cloud (ni en el ensayo, que lee por aquí).
     supports_archivos = False
+    # Tampoco `/api/bot/labels` ni `/api/bot/team` (087 F2).
+    supports_organizar = False
+
     def __init__(
         self,
         base_url: str,
