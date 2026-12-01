@@ -403,6 +403,7 @@ def test_el_mapeo_de_conversacion_no_se_deja_ninguna_columna():
         "stalled_at": None,
         "stall_since_message_id": 7,
         "archivos_enviados": ["ar_menu"],
+        "cerrada_por": None,
     }
     conv = _conv_from_row(fila)
 

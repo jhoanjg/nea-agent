@@ -20,7 +20,7 @@ from app import media
 from app.agenda import agenda_vigente
 from app.config import canonical_identity
 from app.cierres import todo_es_cierre
-from app.crm import CrmConflict, CrmError, CrmUnreachable
+from app.crm import CrmConflict, CrmError, CrmUnreachable, canonical_handoff_reason
 from app.crm_brains import DESPACHO_SUPERADO
 from app.formato import a_whatsapp
 from app.hostility import ALERT as HOSTILITY_ALERT, hostile_streak
@@ -358,12 +358,24 @@ async def run_turn(
     # handle_flush sabe a qué conversación del CRM avisarle.
     turno.crm_conversation_id = str(crm_conv_id)
 
-    await ctx.store.update_conversation(
-        conv.id,
-        crm_conversation_id=str(crm_conv_id),
-        last_inbound_at=utcnow(),
-        followup_due_at=None,  # el lead habló: se re-agenda al final del turno
-    )
+    cambios: dict[str, Any] = {
+        "crm_conversation_id": str(crm_conv_id),
+        "last_inbound_at": utcnow(),
+        "followup_due_at": None,  # el lead habló: se re-agenda al final del turno
+    }
+    if not prueba:
+        # UN seguimiento por cada silencio del cliente, no uno por
+        # conversación: que vuelva a escribir abre la puerta al siguiente.
+        cambios["followup_sent"] = False
+    if _cerrada_solo_por_handoff(conv):
+        # El CRM le devolvió la conversación a la IA tras un handoff: sin
+        # esto la fase seguía `cerrada` y nunca más había seguimiento.
+        logger.info("turno %s: la IA vuelve tras un handoff — reabro la fase", identity)
+        cambios["phase"] = "descubrimiento"
+        cambios["cerrada_por"] = None
+        conv.phase = "descubrimiento"
+        conv.cerrada_por = None
+    await ctx.store.update_conversation(conv.id, **cambios)
 
     # Señal de vida: leído + "escribiendo…" mientras Nea piensa (007).
     # Best-effort absoluto: un fallo aquí jamás afecta el turno. Se renueva
@@ -584,7 +596,7 @@ async def _responder(
         )
         await _safe_handoff(ctx, crm_conv_id, "error", turno)
         await ctx.store.update_conversation(
-            conv.id, phase="cerrada", followup_due_at=None
+            conv.id, phase="cerrada", cerrada_por="handoff:error", followup_due_at=None
         )
         return
 
@@ -624,7 +636,9 @@ async def _responder(
         except LlmExhausted:
             logger.error("turno %s: el modelo se cayó al corregir — silencio + handoff error", crm_conv_id)
             await _safe_handoff(ctx, crm_conv_id, "error", turno)
-            await ctx.store.update_conversation(conv.id, phase="cerrada", followup_due_at=None)
+            await ctx.store.update_conversation(
+                conv.id, phase="cerrada", cerrada_por="handoff:error", followup_due_at=None
+            )
             return
         # Lo que el modelo hizo en la segunda pasada también cuenta: si ahí
         # traspasó o reservó, el turno ya dejó rastro.
@@ -660,7 +674,12 @@ async def _responder(
             if estado == "enviado":
                 await ctx.store.add_message(conv.id, "assistant", ACUSE_TRASPASO)
             await _safe_handoff(ctx, crm_conv_id, "sin_respuesta", turno)
-            await ctx.store.update_conversation(conv.id, phase="cerrada", followup_due_at=None)
+            await ctx.store.update_conversation(
+                conv.id,
+                phase="cerrada",
+                cerrada_por="handoff:sin_respuesta",
+                followup_due_at=None,
+            )
             return
 
     # Backstop determinista: al tercer strike el handoff SUCEDE, lo haya
@@ -727,16 +746,31 @@ async def _responder(
         # tomó y no queremos que el próximo mensaje reabra el ciclo.
         updates["stalled_at"] = cerrada_en
         updates["phase"] = "cerrada"
+        updates["cerrada_por"] = "sin_rumbo"
         updates["followup_due_at"] = None
     elif runtime.handoff_reason is not None or runtime.booked or runtime.routed_out:
         updates["phase"] = "cerrada"
+        # Cita o route_out mandan sobre un handoff del mismo turno: solo la
+        # cerrada por un handoff se reabre cuando la IA vuelve.
+        updates["cerrada_por"] = (
+            "booked"
+            if runtime.booked
+            else "route_out"
+            if runtime.routed_out
+            else f"handoff:{canonical_handoff_reason(runtime.handoff_reason)}"
+        )
         updates["followup_due_at"] = None
     else:
         if runtime.proposed:
             updates["phase"] = "agendando"
-        if sent and not conv.followup_sent and not settings.cloud_mode and not prueba:
-            # A las FOLLOWUP_HOURS, pero dentro del horario hábil del negocio
-            # (FOLLOWUP_HORARIO): fuera de él, al siguiente inicio.
+        if sent and not settings.cloud_mode and not prueba:
+            # Un seguimiento por silencio: este turno es del cliente (no del
+            # Laboratorio), así que el silencio que empieza ahora tiene el
+            # suyo, aunque ya hubo otro antes. followup_sent va a FALSE aquí
+            # también: un barrido que reclamó el viejo mientras el turno
+            # corría no se come el nuevo. A las FOLLOWUP_HOURS, pero dentro
+            # del horario hábil del negocio (FOLLOWUP_HORARIO).
+            updates["followup_sent"] = False
             updates["followup_due_at"] = al_horario(
                 utcnow() + timedelta(hours=settings.followup_hours),
                 settings.horario_de_seguimiento,
@@ -753,6 +787,22 @@ async def _responder(
             cerrada_en.astimezone(tz).isoformat(timespec="minutes"),
             identity,
         )
+
+
+def _cerrada_solo_por_handoff(conv: Any) -> bool:
+    """¿Quedó `cerrada` solo por un handoff que no fue por hostilidad?
+
+    Esa se reabre cuando el CRM le devuelve la conversación a la IA. El cierre
+    sin rumbo (stalled_at, gate 1.5), la hostilidad, la cita y el route_out
+    no; tampoco una cerrada antes de 010 (motivo desconocido).
+    """
+    motivo = getattr(conv, "cerrada_por", None) or ""
+    return (
+        conv.phase == "cerrada"
+        and conv.stalled_at is None
+        and motivo.startswith("handoff:")
+        and motivo != "handoff:hostilidad"
+    )
 
 
 async def _reabrir(ctx: AppContext, conv: Any, identity: str) -> None:
