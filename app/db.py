@@ -40,6 +40,7 @@ def _conv_from_row(row: asyncpg.Record) -> Conversation:
         stalled_at=row["stalled_at"],
         stall_since_message_id=row["stall_since_message_id"],
         archivos_enviados=list(row["archivos_enviados"] or []),
+        cerrada_por=row["cerrada_por"],
         organization_id=row["organization_id"],
         organization_slug=row["organization_slug"],
     )
@@ -205,7 +206,8 @@ class PgStore(PgDispatchStore):
                     SET phase = 'descubrimiento', greeted = FALSE,
                         media_notice_sent = FALSE, followup_due_at = NULL,
                         followup_sent = FALSE, stalled_at = NULL,
-                        archivos_enviados = '{}', updated_at = now()
+                        archivos_enviados = '{}', cerrada_por = NULL,
+                        updated_at = now()
                     WHERE id = $1
                     """,
                     conversation_id,

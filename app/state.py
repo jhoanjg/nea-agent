@@ -39,6 +39,7 @@ COLUMNAS_DE_CONVERSACION = frozenset(
         "stalled_at",
         "stall_since_message_id",
         "archivos_enviados",
+        "cerrada_por",
     }
 )
 
@@ -74,6 +75,10 @@ class Conversation:
     # Los archivos del negocio que ya se le mandaron (ids del perfil, 009).
     # `enviar_archivo` no repite uno salvo que el cliente lo pida.
     archivos_enviados: list[str] = field(default_factory=list)
+    # Por qué está `cerrada` (010): 'handoff:<motivo>', 'booked', 'route_out'
+    # o 'sin_rumbo'. Solo la cerrada por un handoff que no fue hostilidad se
+    # reabre cuando la IA vuelve a atender (app/turn.py).
+    cerrada_por: str | None = None
 
 
 @dataclass
@@ -310,6 +315,7 @@ class MemoryStore(MemoryDispatchStore):
         conv.followup_sent = False
         conv.stalled_at = None
         conv.archivos_enviados = []
+        conv.cerrada_por = None
 
     async def forget_conversation(
         self, organization_id: str, wa_identity: str, crm_conversation_id: str
