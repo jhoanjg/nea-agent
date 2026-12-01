@@ -20,7 +20,7 @@ idempotentes al arranque · httpx (CRM y OpenAI) · pytest + respx · Docker
 |---|---|
 | El chasis conductual del agente | `app/prompt.py` (NO relajar los NUNCA) |
 | La capa de persona del negocio | `app/profile.py` (CRM → brief local → mínimo) |
-| Las acciones del bot | `app/tools.py` + orquestación en `app/turn.py` |
+| Las acciones del bot | `app/tools.py` + orquestación en `app/turn.py` · etiquetas/equipo (`organizar_disponible`) y cliente perdido (`perdido_disponible`) |
 | El contrato con el CRM | `app/crm.py` (espejo del bot gateway de vocero) · prueba gemela del despacho en `tests/test_despacho_raiz.py` |
 | La entrada (despacho del CRM, los dos modos) | `app/dispatch.py` · cola durable `app/dispatch_store.py` + `app/dispatch_worker.py` |
 | Con qué piensa (llave propia o la del CRM por `/api/bot/llm`) | `app/llm.py` (`LlmPorElCrm`) · elección al arranque en `app/main.py` (`_llm_del_arranque`) |
@@ -119,6 +119,14 @@ idempotentes al arranque · httpx (CRM y OpenAI) · pytest + respx · Docker
   repite uno en la conversación salvo `reenviar=true`. Sin archivos, con la
   clave `archivos` apagada o en cloud (`supports_archivos = False`), la
   herramienta no existe.
+- **Etiquetas, equipos y «perdido» solo con nombres del perfil.**
+  `etiquetar_conversacion` y `asignar_equipo` (clave `organizar`) existen
+  solo con `labels`/`teams` en el perfil y un CRM que tenga las rutas
+  (`supports_organizar`; cloud y el ensayo no). `marcar_perdido` (clave
+  `etapa`) solo con `lead.lostStages` en el contexto y etiquetas en el
+  perfil. Enum cerrado, y un nombre fuera de la lista ni llega al CRM. Un
+  409/422 no se reintenta: la herramienta sale del resto del turno.
+  Perdido cierra la fase (`cerrada_por = 'perdido'`): sin seguimiento.
 - **No se ofrece lo que no hay con qué hacer.** Los recordatorios de la cita
   existen solo con la agenda v2 de Vocero Cloud (`supports_agenda_v2`): sin
   ella, `book_session` no lleva `recordatorios_aceptados` y el prompt dice que

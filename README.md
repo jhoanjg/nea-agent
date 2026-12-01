@@ -39,6 +39,17 @@ cerebro conversacional.
   `pending_send`, como el texto. Se apaga desde el CRM con la clave
   `archivos`. En modo cloud no se ofrece: `/api/brains/*` todavía no manda
   archivos.
+- **Organiza la conversación** (vocero-crm 087): con la clave `organizar`
+  encendida y `labels`/`teams` en el perfil, el modelo pone o quita etiquetas
+  (`etiquetar_conversacion` → `POST /api/bot/labels`) y pasa la conversación
+  a un equipo antes de traspasarla (`asignar_equipo` → `POST /api/bot/team`).
+  Solo nombres del perfil (enum cerrado); un 409/422 del CRM no se reintenta.
+- **Marca al cliente perdido, con motivo**: si el contexto trae
+  `lead.lostStages` y el perfil etiquetas, `marcar_perdido(motivo)` mueve al
+  lead a la primera etapa perdida (`POST /api/bot/stage` con `motivo`) cuando
+  el cliente dice claramente que ya no quiere, ya compró o no puede. Nunca
+  por un silencio o por dudar; sigue contestando amable y ya no hay
+  seguimiento. Clave `etapa`.
 - **Sabe escalar**: pide humano → handoff a la primera; 3 mensajes hostiles
   seguidos → cierre digno + alerta interna (conteo determinista, no depende
   del humor del LLM); duda fuera del conocimiento aprobado → handoff, no
@@ -356,6 +367,8 @@ cliente (como hace `scripts/e2e_contra_raiz.py`).
   WhatsApp): pedir el menú, pedir uno que no existe, pedir que se reenvíe y un
   canal sin archivos. La llave va en `LLM_API_KEY` (y `LLM_BASE_URL`,
   `LLM_MODEL` si no es OpenAI).
+- `scripts/autoprueba_organizar.py`, igual, para `marcar_perdido` (ya
+  compró / solo duda / 422 del CRM) y `asignar_equipo` antes del handoff.
 - `selftest/evolution.py` es un harness opcional para mandar WhatsApp reales
   desde una línea tester vía [Evolution API](https://doc.evolution-api.com/),
   con pausas mínimas, tope de mensajes y kill-switch de archivo.

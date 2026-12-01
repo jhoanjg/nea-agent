@@ -8,6 +8,32 @@ Qué cambia en cada versión de Nea y qué hacer al actualizar. Cada tag
 
 ### Nuevo
 
+- **Etiquetar y pasar a un equipo** (vocero-crm 087 F2). Con la clave
+  `organizar` encendida y `labels`/`teams` (`[{name, description}]`) en
+  `GET /api/bot/profile`, el modelo tiene `etiquetar_conversacion(add?,
+  remove?)` → `POST /api/bot/labels` y `asignar_equipo(team)` →
+  `POST /api/bot/team`, con los nombres del perfil como enum cerrado, y el
+  prompt lista etiquetas y equipos con su descripción. El equipo se asigna
+  antes del handoff (que va al final del turno), para que el reparto caiga en
+  el equipo correcto. Un 409 (`herramienta_apagada`, `ai_paused`,
+  `numero_observacion`) o 422 (`etiqueta_desconocida`, `equipo_desconocido`)
+  no se reintenta: la herramienta sale del resto del turno
+  (`herramienta_apagada` se lleva las dos). En cloud y en el ensayo no se
+  ofrecen (`supports_organizar = False`).
+- **Cliente perdido con motivo** (contrato Vocero ↔ Nea del 2026-12-01). Si
+  el contexto trae `lead.lostStages` y el perfil etiquetas, con la clave
+  `etapa` encendida el modelo tiene `marcar_perdido(motivo)`: llama
+  `POST /api/bot/stage` con la primera etapa perdida (su id) y `motivo` (una
+  etiqueta del perfil, enum cerrado). El chasis le dice que la use solo
+  cuando el cliente dice claramente que ya no quiere, ya compró o no puede,
+  nunca por un silencio ni por dudar, sin anunciarla y respondiendo con
+  amabilidad. La conversación queda `cerrada` (`cerrada_por = 'perdido'`):
+  sin seguimiento. 409/422 (`motivo_requerido`, `etiqueta_desconocida`,
+  `herramienta_apagada`, `ai_paused`) no se reintentan. Con un CRM viejo (sin
+  `lostStages` o sin `labels`) no existe y el prompt no cambia.
+  **Al actualizar:** nada; todo es aditivo. Autoprueba en vivo:
+  `scripts/autoprueba_organizar.py`.
+
 - **El seguimiento solo sale en horario hábil** (`FOLLOWUP_HORARIO`, por
   defecto `08:00-18:00`, en la hora del negocio: la zona que manda el CRM o
   `AGENT_TIMEZONE`). Las `FOLLOWUP_HOURS` se respetan, pero si caen fuera el
