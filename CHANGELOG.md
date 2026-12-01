@@ -88,6 +88,23 @@ Qué cambia en cada versión de Nea y qué hacer al actualizar. Cada tag
 
 ### Arreglos
 
+- **El seguimiento salía una sola vez en toda la conversación.**
+  `followup_sent` se ponía en TRUE y solo lo limpiaba el /reset de pruebas;
+  además, tras un handoff la fase quedaba `cerrada` aunque el CRM le
+  devolviera la conversación a la IA, y el barrido la descartaba. Ahora es
+  **un seguimiento por cada silencio del cliente**: cuando el cliente vuelve a
+  escribir (turno real, no del Laboratorio) `followup_sent` vuelve a FALSE y,
+  tras la respuesta del agente, se programa uno nuevo a las `FOLLOWUP_HOURS`
+  dentro de `FOLLOWUP_HORARIO`. Si no contesta al seguimiento, no hay
+  segundo. Una conversación cerrada **solo por un handoff** vuelve a
+  descubrimiento cuando la IA atiende otra vez; la cerrada por hostilidad,
+  cita, route_out o cierre sin rumbo no se reabre. Ventana de 24 h, modo
+  cloud y Laboratorio, como antes.
+  **Al actualizar:** la migración `010_cerrada_por.sql` (aditiva, aplica sola
+  al arrancar) añade `bot_conversation.cerrada_por`. Las conversaciones que ya
+  estaban cerradas no tienen motivo guardado y no se reabren por esto: lo
+  hace el siguiente handoff, o el `/reset`.
+
 - **La ficha quedaba vacía con negocios que no son B2B.** `update_ficha`
   solo anunciaba claves de un negocio B2B (`rubro`, `rol`, `tamano_aprox`…),
   y con instrucciones que pedían otras (`municipio`, `forma_pago`,

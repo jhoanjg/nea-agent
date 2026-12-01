@@ -1,8 +1,10 @@
-"""Seguimiento: UN empujón suave si el lead se quedó callado.
+"""Seguimiento: UN empujón suave por cada silencio del lead.
 
 Loop asyncio cada 60 s. Un empujón a las `FOLLOWUP_HOURS` (default 4) si la
 fase lo amerita (hubo conversación, sin resultado, sin handoff). `followup_sent`
-se marca ANTES de enviar: a lo sumo uno, incluso con crash a media operación.
+se marca ANTES de enviar: a lo sumo uno por silencio, incluso con crash a media
+operación. Lo vuelve a FALSE el turno siguiente del lead (app/turn.py): si no
+contesta al empujón, no hay segundo.
 Ventana cerrada o IA pausada → se omite con log (v1 no maneja plantillas).
 
 Solo sale dentro de `FOLLOWUP_HORARIO` en la hora del negocio
@@ -207,4 +209,4 @@ class FollowupWorker:
             logger.warning("followup %s: envío falló (%s)", conv.wa_identity, exc)
             return
         await ctx.store.add_message(conv.id, "assistant", text)
-        logger.info("followup %s: empujón único enviado", conv.wa_identity)
+        logger.info("followup %s: empujón enviado (uno por silencio)", conv.wa_identity)
