@@ -36,13 +36,22 @@ Qué cambia en cada versión de Nea y qué hacer al actualizar. Cada tag
 
 - **El seguimiento solo sale en horario hábil** (`FOLLOWUP_HORARIO`, por
   defecto `08:00-18:00`, en la hora del negocio: la zona que manda el CRM o
-  `AGENT_TIMEZONE`). Las `FOLLOWUP_HOURS` se respetan, pero si caen fuera el
-  empujón se corre al siguiente inicio (último mensaje 19:00 → 08:00 del día
-  siguiente). Uno ya programado que vence fuera de hora no se envía: el
-  worker libera el claim y lo reprograma al próximo inicio. Con la ventana de
-  24 h cerrada se omite como siempre (sin plantillas). Todos los días cuentan
-  igual. Las respuestas al lead no se restringen. Vacío = a cualquier hora,
-  como antes; un valor mal escrito impide arrancar.
+  `AGENT_TIMEZONE`). Desde la última respuesta de Nea
+  (`programar_seguimiento` en `app/horario.py`): las `FOLLOWUP_HOURS` si caen
+  dentro (10:00 → 14:00); si se pasan del fin del día, se adelanta a
+  `FOLLOWUP_CIERRE` (17:30) de ese día cuando quedan al menos
+  `FOLLOWUP_MIN_HORAS` (2 h: 14:00 y 15:30 → 17:30); si no alcanzan (15:31,
+  16:30) o la respuesta fue fuera del horario (20:00, 02:00), a
+  `FOLLOWUP_MANANA` (09:00) siguiente, no al inicio del horario. Nunca después
+  de que cierre la ventana del canal (`windowRemainingMs` de
+  `/api/bot/context`, 15 min de margen): se adelanta a la última hora dentro
+  del horario y de la ventana que respete el mínimo, y si no hay ninguna no se
+  programa. Uno ya programado que vence fuera de hora no se envía: el worker
+  libera el claim y lo reprograma con la misma regla (o lo omite si no cabe).
+  Con la ventana cerrada se omite como siempre (sin plantillas). Todos los
+  días cuentan igual. Las respuestas al lead no se restringen. Vacío = a
+  cualquier hora, como antes; un valor mal escrito (o `FOLLOWUP_CIERRE` /
+  `FOLLOWUP_MANANA` fuera del horario) impide arrancar.
   **Al actualizar:** quien quiera el comportamiento de antes pone
   `FOLLOWUP_HORARIO=` (vacío).
 - **Enviar archivos del negocio** (imágenes y PDF que el dueño subió a

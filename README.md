@@ -477,7 +477,10 @@ que definen la personalidad:
 | `AGENT_NAME` | `Nea` | Nombre del agente si el CRM no define uno |
 | `AGENT_TIMEZONE` | `America/Mexico_City` | Zona horaria IANA de respaldo para las fechas del prompt; la de cada negocio la manda el CRM con sus citas |
 | `FOLLOWUP_HOURS` | `4` | Horas de silencio del lead antes del seguimiento (uno por silencio: si no contesta, no hay segundo) |
-| `FOLLOWUP_HORARIO` | `08:00-18:00` | Horario (hora del negocio) en que puede SALIR el seguimiento; fuera, se corre al siguiente inicio. Vacío = a cualquier hora. Las respuestas al lead no se restringen |
+| `FOLLOWUP_HORARIO` | `08:00-18:00` | Horario (hora del negocio) en que puede SALIR el seguimiento, nunca después de que cierre la ventana del canal. Vacío = a cualquier hora. Las respuestas al lead no se restringen |
+| `FOLLOWUP_CIERRE` | `17:30` | Si las `FOLLOWUP_HOURS` se pasan del fin del día, el seguimiento se adelanta a esta hora de ese día… |
+| `FOLLOWUP_MIN_HORAS` | `2` | …si desde la última respuesta hay al menos estas horas |
+| `FOLLOWUP_MANANA` | `09:00` | Si no alcanzan, o la respuesta fue fuera del horario: a esta hora del día siguiente |
 | `BRIEF_PATH` | *(vacío)* | Markdown local con el brief del negocio (fallback) |
 | `STALL_FILLER_STREAK` | `3` | Mensajes de relleno seguidos que cierran la conversación (0 = apagado) |
 | `STALL_MAX_TURNS` | `14` | Mensajes del lead sin avanzar que la cierran (0 = apagado) |

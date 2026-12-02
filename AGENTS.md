@@ -27,7 +27,7 @@ idempotentes al arranque · httpx (CRM y OpenAI) · pytest + respx · Docker
 | Vocero multitenant (modo cloud) | `app/crm_brains.py` (salida por `/api/brains/*`) |
 | Atender a VARIOS negocios a la vez | `app/multiorg.py` |
 | El webhook de Meta que ya no se recibe (503) | `app/webhook_retirado.py` |
-| Seguimiento (uno por silencio del cliente) | `app/followup.py` · se programa al final del turno y lo rearma el mensaje del cliente en `app/turn.py` · `cerrada_por` (migración 010) |
+| Seguimiento (uno por silencio del cliente) | `app/followup.py` · la hora: `programar_seguimiento` en `app/horario.py` (horario, cierre 17:30, 09:00, ventana) · se programa al final del turno y lo rearma el mensaje del cliente en `app/turn.py` · `cerrada_por` (migración 010) |
 | Lo que dijo el equipo mientras la IA estaba en pausa (`humanAttention`, vocerocrm-cloud 238) | `app/atencion_humana.py` — sin el campo el prompt no cambia |
 | Lo que el lead ve en WhatsApp (Markdown → WhatsApp) | `app/formato.py` |
 | Mandar los archivos del negocio (imágenes y PDF del perfil) | `enviar_archivo` en `app/tools.py` · `send_file` en `app/crm.py` · `archivos_enviados` (migración 009) |
