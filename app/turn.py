@@ -12,7 +12,7 @@ import logging
 import re
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, AsyncIterator
 from zoneinfo import ZoneInfo
 
@@ -42,7 +42,7 @@ from app.stall import (
 )
 from app.profile import resolve_profile
 from app.atencion_humana import nota_atencion_humana
-from app.horario import al_horario
+from app.horario import cierre_de_ventana
 from app.prompt import build_system_prompt, zona_del_negocio
 from app.state import AppContext, BotMessage, InboundMessage, utcnow
 from app.tools import (
@@ -142,6 +142,9 @@ class _Turno:
     # vocerocrm-cloud 238: `humanAttention` del despacho, ya validado. Una
     # persona del equipo atendió mientras la IA estaba en pausa.
     atencion_humana: dict[str, Any] | None = None
+    # Cuándo cierra la ventana del canal (`windowRemainingMs` del contexto,
+    # medido al leerlo). El seguimiento no se programa después (app/horario.py).
+    ventana_hasta: datetime | None = None
 
 
 class TurnoSinCrm(Exception):
@@ -356,6 +359,7 @@ async def run_turn(
     if not conversation_info.get("windowOpen", False):
         logger.info("turno %s: ventana de 24 h cerrada — silencio", identity)
         return
+    turno.ventana_hasta = cierre_de_ventana(conversation_info, utcnow())
     # Sin despacho (el seguimiento) la conversación del CRM se conoce aquí.
     conv = await _olvidar_si_es_otra(ctx, conv, str(crm_conv_id), identity)
     # Desde aquí el turno es de Nea: si revienta, la red de seguridad de
@@ -792,13 +796,12 @@ async def _responder(
             # Laboratorio), así que el silencio que empieza ahora tiene el
             # suyo, aunque ya hubo otro antes. followup_sent va a FALSE aquí
             # también: un barrido que reclamó el viejo mientras el turno
-            # corría no se come el nuevo. A las FOLLOWUP_HOURS, pero dentro
-            # del horario hábil del negocio (FOLLOWUP_HORARIO).
+            # corría no se come el nuevo. A las FOLLOWUP_HOURS, dentro del
+            # horario hábil del negocio y de la ventana del canal
+            # (app/horario.py). Sin hora posible: ese silencio no tiene.
             updates["followup_sent"] = False
-            updates["followup_due_at"] = al_horario(
-                utcnow() + timedelta(hours=settings.followup_hours),
-                settings.horario_de_seguimiento,
-                tz,
+            updates["followup_due_at"] = settings.programar_seguimiento(
+                utcnow(), tz, ventana_hasta=turno.ventana_hasta
             )
     await ctx.store.update_conversation(conv.id, **updates)
     if cerrar_sin_rumbo:

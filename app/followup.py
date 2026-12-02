@@ -10,7 +10,9 @@ Ventana cerrada o IA pausada → se omite con log (v1 no maneja plantillas).
 Solo sale dentro de `FOLLOWUP_HORARIO` en la hora del negocio
 (app/horario.py). El turno ya lo programa dentro, pero uno programado antes
 (o con otro horario) que vence fuera NO se envía: se libera el claim y se
-reprograma al siguiente inicio.
+reprograma con la misma regla que usa el turno (`programar_seguimiento`,
+contando desde la última respuesta de Nea y sin pasarse de la ventana). Si
+no queda ninguna hora posible, se omite y queda consumido.
 """
 from __future__ import annotations
 
@@ -22,7 +24,7 @@ from typing import Any
 
 from app.crm import CrmConflict, CrmError
 from app.formato import a_whatsapp
-from app.horario import al_horario, dentro_del_horario
+from app.horario import cierre_de_ventana, dentro_del_horario
 from app.llm import LlmExhausted
 from app.profile import resolve_profile
 from app.prompt import FOLLOWUP_INSTRUCTION, build_system_prompt, zona_del_negocio
@@ -131,16 +133,37 @@ class FollowupWorker:
                 conv.wa_identity,
             )
             return
-        # Fuera del horario hábil del negocio: no se manda, se corre al
-        # siguiente inicio. El claim se libera (followup_sent=False) bajo el
-        # mismo candado: sigue siendo a lo sumo uno. Va DESPUÉS de la ventana:
-        # cerrada ahora, a las 08:00 también lo estará (solo la reabre un
-        # mensaje del lead, y ese ya cancela el seguimiento).
+        # Fuera del horario hábil del negocio: no se manda, se reprograma con
+        # la regla del turno (app/horario.py). El claim se libera
+        # (followup_sent=False) bajo el mismo candado: sigue siendo a lo sumo
+        # uno. Va DESPUÉS de la ventana: cerrada ahora, más tarde también lo
+        # estará (solo la reabre un mensaje del lead, y ese ya cancela el
+        # seguimiento).
         now = now or utcnow()
         horario = ctx.settings.horario_de_seguimiento
         tz = zona_del_negocio(context, _agent_tz(ctx.settings))
         if not dentro_del_horario(now, horario, tz):
-            cuando = al_horario(now, horario, tz)
+            historial = await ctx.store.recent_messages(
+                conv.id, ctx.settings.history_window
+            )
+            # Se cuenta desde la última respuesta de Nea, como en el turno.
+            respuesta = min(
+                now,
+                max(
+                    (m.created_at for m in historial if m.role == "assistant"),
+                    default=now,
+                ),
+            )
+            cuando = ctx.settings.programar_seguimiento(
+                respuesta, tz, ventana_hasta=cierre_de_ventana(info, now), ahora=now
+            )
+            if cuando is None:
+                logger.info(
+                    "followup %s: fuera del horario y sin hora dentro de la "
+                    "ventana — omitido con registro",
+                    conv.wa_identity,
+                )
+                return
             await ctx.store.update_conversation(
                 conv.id, followup_sent=False, followup_due_at=cuando
             )

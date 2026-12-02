@@ -1,8 +1,10 @@
 """Horario hábil del seguimiento (FOLLOWUP_HORARIO, app/horario.py).
 
-Las 4 h del seguimiento se respetan, pero el empujón solo SALE dentro del
-horario del negocio: fuera, al siguiente inicio. Tanto el que programa el
-turno como uno ya programado que el worker encuentra vencido fuera de hora.
+Las 4 h del seguimiento se respetan dentro del horario del negocio; si se
+pasan del fin del día, al cierre (17:30) si quedan 2 h; si no, o si la
+respuesta fue fuera de horario, a las 09:00 siguientes; y nunca después de
+que cierre la ventana del canal. Tanto el que programa el turno como uno ya
+programado que el worker encuentra vencido fuera de hora.
 """
 from __future__ import annotations
 
@@ -14,7 +16,12 @@ import pytest
 from pydantic import ValidationError
 
 from app.followup import FollowupWorker
-from app.horario import al_horario, dentro_del_horario, leer_horario
+from app.horario import (
+    cierre_de_ventana,
+    dentro_del_horario,
+    leer_horario,
+    programar_seguimiento,
+)
 from app.llm import LlmReply
 from app.main import create_app
 from tests.conftest import (
@@ -75,64 +82,180 @@ def test_el_default_es_horario_habil(monkeypatch):
     assert Settings(_env_file=None).horario_de_seguimiento == HABIL
 
 
-# --- la cuenta --------------------------------------------------------------
+# --- la cuenta (programar_seguimiento) --------------------------------------
+
+
+def prog(respuesta, ventana=None, ahora=None, horario=HABIL, horas=4.0):
+    return programar_seguimiento(
+        respuesta, horas, horario, BOGOTA, ventana_hasta=ventana, ahora=ahora
+    )
 
 
 @pytest.mark.parametrize(
-    ("cuando", "esperado"),
+    ("respuesta", "esperado"),
     [
-        (bog(30, 10), bog(30, 10)),  # dentro: tal cual
-        (bog(30, 8), bog(30, 8)),  # el inicio entra
-        (bog(30, 17, 59), bog(30, 17, 59)),
-        (bog(30, 18), bog(1, 8, mes=12)),  # el fin ya es fuera
-        (bog(30, 7, 59), bog(30, 8)),  # madrugada: hoy a las 8
-        (bog(30, 0, 0), bog(30, 8)),
-        (bog(30, 23, 30), bog(1, 8, mes=12)),
+        # 1. Dentro del horario: las 4 h tal cual.
+        (bog(30, 10), bog(30, 14)),
+        (bog(30, 8), bog(30, 12)),
+        (bog(30, 13, 59), bog(30, 17, 59)),
+        # 2. Se pasa del fin del día con 2 h o más hasta el cierre: 17:30.
+        (bog(30, 14), bog(30, 17, 30)),  # 18:00 en punto ya es fuera
+        (bog(30, 15, 30), bog(30, 17, 30)),  # justo 2 h
+        # 3. No alcanza el mínimo: mañana a las 09:00 (no a las 08:00).
+        (bog(30, 15, 31), bog(1, 9, mes=12)),  # borde: 1 h 59 min
+        (bog(30, 16, 30), bog(1, 9, mes=12)),
+        (bog(30, 17, 45), bog(1, 9, mes=12)),  # ya pasó el cierre
+        # 3. Respuesta fuera del horario: la siguiente 09:00.
+        (bog(30, 20), bog(1, 9, mes=12)),  # cambio de mes
+        (bog(30, 2), bog(30, 9)),  # madrugada: las 09:00 de ese mismo día
+        (bog(30, 18), bog(1, 9, mes=12)),  # el fin ya es fuera
+        # Fuera pero las 4 h caen dentro: manda la regla 1.
+        (bog(30, 7), bog(30, 11)),
     ],
 )
-def test_al_horario_bordes(cuando, esperado):
-    assert al_horario(cuando, HABIL, BOGOTA) == esperado
+def test_la_tabla_del_dueno(respuesta, esperado):
+    assert prog(respuesta) == esperado
 
 
-def test_los_ejemplos_del_dueno():
-    # Último mensaje 19:00 → +4 h = 23:00 → 08:00 del día siguiente.
-    assert al_horario(bog(27, 19) + timedelta(hours=4), HABIL, BOGOTA) == bog(28, 8)
-    # 16:00 → 20:00 cae fuera → 08:00 del día siguiente.
-    assert al_horario(bog(27, 16) + timedelta(hours=4), HABIL, BOGOTA) == bog(28, 8)
-    # 10:00 → 14:00, dentro: no se mueve.
-    assert al_horario(bog(27, 10) + timedelta(hours=4), HABIL, BOGOTA) == bog(27, 14)
-
-
-def test_cambio_de_mes_y_fin_de_semana_cuentan_igual():
-    # Sábado 28 a las 20:00 → domingo 29 a las 08:00 (el domingo es día hábil).
-    assert al_horario(bog(28, 20), HABIL, BOGOTA) == bog(29, 8)
-    assert dentro_del_horario(bog(29, 11), HABIL, BOGOTA)
-    # Lunes 30 a las 21:00 → martes 1 de diciembre a las 08:00.
-    assert al_horario(bog(30, 21), HABIL, BOGOTA) == bog(1, 8, mes=12)
+def test_muchas_horas_que_caen_en_la_madrugada_siguiente_no_van_al_cierre():
+    # 10:00 + 20 h = 06:00 del otro día: no es «pasarse de ESE día».
+    assert prog(bog(30, 10), horas=20) == bog(1, 9, mes=12)
 
 
 def test_la_hora_es_la_del_negocio_no_la_de_utc():
-    # 02:00 UTC del 28 son las 21:00 del 27 en Bogotá: fuera.
-    cuando = datetime(2026, 11, 28, 2, tzinfo=UTC)
-    assert not dentro_del_horario(cuando, HABIL, BOGOTA)
-    assert al_horario(cuando, HABIL, BOGOTA) == bog(28, 8)
-    # La misma hora en Tokio son las 11:00: dentro.
-    assert dentro_del_horario(cuando, HABIL, ZoneInfo("Asia/Tokyo"))
-    # Devuelve en la zona en que entró (UTC aquí: así se guarda).
-    assert al_horario(cuando, HABIL, BOGOTA).tzinfo == UTC
+    # 20:00 UTC del 30 son las 15:00 en Bogotá: 4 h → 19:00, fuera → 17:30.
+    respuesta = datetime(2026, 11, 30, 20, tzinfo=UTC)
+    cuando = prog(respuesta)
+    assert cuando == bog(30, 17, 30)
+    assert cuando.tzinfo == UTC  # vuelve en la zona en que entró: así se guarda
+    # La misma respuesta en Tokio son las 05:00 del 1: 09:00 → dentro.
+    tokio = programar_seguimiento(respuesta, 4, HABIL, ZoneInfo("Asia/Tokyo"))
+    assert tokio == datetime(2026, 12, 1, 9, tzinfo=ZoneInfo("Asia/Tokyo"))
+
+
+def test_fin_de_semana_cuenta_igual():
+    # Sábado 28 a las 20:00 → domingo 29 a las 09:00.
+    assert prog(bog(28, 20)) == bog(29, 9)
+    assert dentro_del_horario(bog(29, 11), HABIL, BOGOTA)
+
+
+# --- 4. la ventana del canal --------------------------------------------------
+
+
+def test_ventana_que_cierra_antes_de_las_9_y_nada_cabe_no_programa():
+    # El cliente escribió el 29 a las 07:00: la ventana cierra el 30 a las
+    # 07:00. La respuesta de las 16:30 iría el 30 a las 09:00 (fuera de la
+    # ventana) y el 29 ya no cabe el mínimo (17:30 es 1 h después).
+    assert prog(bog(29, 16, 30), ventana=bog(30, 7)) is None
+    # Respuesta de noche (20:00): el 29 ya no queda nada en horario.
+    assert prog(bog(29, 20), ventana=bog(30, 7)) is None
+
+
+def test_ventana_que_cierra_antes_de_las_9_adelanta_a_la_ultima_hora_posible():
+    # Escribió el 29 a las 08:50: la ventana cierra el 30 a las 08:50. Las
+    # 09:00 quedan fuera → lo último dentro (con margen de 15 min): 08:35.
+    assert prog(bog(29, 16, 30), ventana=bog(30, 8, 50)) == bog(30, 8, 35)
+    # Si la ventana cierra antes del inicio del 30, al cierre del 29 cuando
+    # el mínimo alcanza: respuesta 07:30 (fuera) con 12 h → 19:30 → 09:00
+    # del 30 → fuera de la ventana → 17:30 del 29.
+    assert prog(bog(29, 7, 30), ventana=bog(30, 7), horas=12) == bog(29, 17, 30)
+
+
+def test_ventana_adelanta_dentro_del_mismo_dia():
+    # 13:00 + 4 h = 17:00, pero la ventana cierra a las 16:00 → 15:45.
+    assert prog(bog(30, 13), ventana=bog(30, 16)) == bog(30, 15, 45)
+    # …pero nunca antes del mínimo de 2 h (14:00 → no antes de las 16:00).
+    assert prog(bog(30, 14), ventana=bog(30, 16, 10)) is None
+
+
+def test_ventana_holgada_no_cambia_nada():
+    assert prog(bog(30, 16, 30), ventana=bog(1, 16, 30, mes=12)) == bog(1, 9, mes=12)
+    assert prog(bog(30, 10), ventana=bog(1, 10, mes=12)) == bog(30, 14)
+
+
+def test_cierre_de_ventana():
+    leido = bog(30, 10)
+    assert cierre_de_ventana({"windowRemainingMs": 3_600_000}, leido) == bog(30, 11)
+    assert cierre_de_ventana({"windowRemainingMs": 0}, leido) == leido
+    # Un canal sin ventana (MAX_SAFE_INTEGER) o un CRM que no la manda: sin límite.
+    assert cierre_de_ventana({"windowRemainingMs": 9_007_199_254_740_991}, leido) is None
+    assert cierre_de_ventana({"windowOpen": True}, leido) is None
+    assert cierre_de_ventana({"windowRemainingMs": None}, leido) is None
+
+
+# --- el barrido: `ahora` manda --------------------------------------------------
+
+
+def test_el_barrido_nunca_programa_en_el_pasado():
+    # Respuesta del 30 a las 14:00; el barrido lo encuentra a las 18:10
+    # (el cierre de las 17:30 ya pasó) → 09:00 del 1.
+    assert prog(bog(30, 14), ahora=bog(30, 18, 10)) == bog(1, 9, mes=12)
+    # Lo encuentra a las 07:00 del 1 → 09:00 de ese día.
+    assert prog(bog(30, 16), ahora=bog(1, 7, mes=12)) == bog(1, 9, mes=12)
 
 
 def test_horario_que_cruza_la_medianoche():
     noche = (time(22, 0), time(6, 0))
     assert dentro_del_horario(bog(30, 23), noche, BOGOTA)
     assert dentro_del_horario(bog(30, 5, 59), noche, BOGOTA)
-    assert al_horario(bog(30, 12), noche, BOGOTA) == bog(30, 22)
-    assert al_horario(bog(30, 6), noche, BOGOTA) == bog(30, 22)
+    kw = {"cierre": time(5, 30), "manana": time(23, 0)}
+    # 23:00 + 4 h = 03:00, dentro.
+    assert programar_seguimiento(bog(29, 23), 4, noche, BOGOTA, **kw) == bog(30, 3)
+    # 02:00 + 4 h = 06:00 (fin) → al cierre de ese tramo: 05:30.
+    assert programar_seguimiento(bog(30, 2), 4, noche, BOGOTA, **kw) == bog(30, 5, 30)
+    # Mediodía (fuera) → 23:00.
+    assert programar_seguimiento(bog(30, 12), 4, noche, BOGOTA, **kw) == bog(30, 23)
 
 
 def test_sin_horario_no_cambia_nada():
-    assert al_horario(bog(30, 3), None, BOGOTA) == bog(30, 3)
+    # Ni cierre, ni 09:00, ni ventana: como antes.
+    assert prog(bog(30, 3), horario=None) == bog(30, 7)
+    assert prog(bog(30, 16, 30), horario=None, ventana=bog(30, 17)) == bog(30, 20, 30)
     assert dentro_del_horario(bog(30, 3), None, BOGOTA)
+
+
+# --- las variables nuevas ------------------------------------------------------
+
+
+def test_defaults_de_cierre_minimo_y_manana(monkeypatch):
+    from app.config import Settings
+
+    for var in ("FOLLOWUP_CIERRE", "FOLLOWUP_MIN_HORAS", "FOLLOWUP_MANANA"):
+        monkeypatch.delenv(var, raising=False)
+    s = Settings(_env_file=None)
+    assert (s.followup_cierre, s.followup_min_horas, s.followup_manana) == ("17:30", 2.0, "09:00")
+
+
+def test_variables_nuevas_cambian_la_cuenta():
+    s = make_settings(
+        followup_horario="08:00-18:00",
+        followup_cierre="17:00",
+        followup_min_horas=1,
+        followup_manana="10:00",
+    )
+    assert s.programar_seguimiento(bog(30, 15, 30), BOGOTA) == bog(30, 17)
+    assert s.programar_seguimiento(bog(30, 16, 30), BOGOTA) == bog(1, 10, mes=12)
+
+
+@pytest.mark.parametrize(
+    "malas",
+    [
+        {"followup_cierre": "5 y media"},
+        {"followup_cierre": "25:00"},
+        {"followup_manana": "9"},
+        {"followup_manana": "07:00"},  # fuera de FOLLOWUP_HORARIO
+        {"followup_cierre": "18:00"},  # el fin ya es fuera
+        {"followup_min_horas": -1},
+    ],
+)
+def test_variables_nuevas_mal_escritas_no_arrancan(malas):
+    with pytest.raises(ValidationError):
+        make_settings(followup_horario="08:00-18:00", **malas)
+
+
+def test_sin_horario_las_horas_no_se_validan_contra_el():
+    s = make_settings(followup_horario="", followup_manana="07:00")
+    assert s.programar_seguimiento(bog(30, 16), BOGOTA) == bog(30, 20)
 
 
 # --- el turno lo programa dentro del horario --------------------------------
@@ -144,8 +267,9 @@ def _con_zona(contexto: dict, zona: str = "America/Bogota") -> dict:
 
 
 async def test_el_turno_programa_al_siguiente_inicio(respx_mock, monkeypatch):
-    """16:00 en Bogotá + 4 h = 20:00 → mañana a las 08:00, con la zona que
-    manda el CRM (AGENT_TIMEZONE, la de México, es solo el respaldo)."""
+    """16:00 en Bogotá + 4 h = 20:00; al cierre (17:30) solo hay 1 h 30 →
+    mañana a las 09:00, con la zona que manda el CRM (AGENT_TIMEZONE, la de
+    México, es solo el respaldo)."""
     monkeypatch.setattr("app.turn.utcnow", lambda: bog(27, 16))
     ctx = make_ctx(make_settings(followup_horario="08:00-18:00", agent_timezone="America/Mexico_City"))
     rutas = mock_crm_basics(respx_mock)
@@ -156,7 +280,7 @@ async def test_el_turno_programa_al_siguiente_inicio(respx_mock, monkeypatch):
         await despachar(client, ctx, esperar=True, text="hola, ¿qué precio tiene?")
     conv = next(iter(ctx.store.conversations.values()))
     assert rutas["messages"].called  # la respuesta normal no se restringe
-    assert conv.followup_due_at == bog(28, 8)
+    assert conv.followup_due_at == bog(28, 9)
     await ctx.crm.aclose()
 
 
@@ -185,17 +309,62 @@ async def test_un_turno_de_noche_si_se_contesta(respx_mock, monkeypatch):
         await despachar(client, ctx, esperar=True, text="hola, ¿siguen abiertos?")
     assert rutas["messages"].call_count == 1
     conv = next(iter(ctx.store.conversations.values()))
-    assert conv.followup_due_at == bog(28, 8)
+    assert conv.followup_due_at == bog(28, 9)
+    await ctx.crm.aclose()
+
+
+async def test_el_turno_de_las_15_va_al_cierre(respx_mock, monkeypatch):
+    monkeypatch.setattr("app.turn.utcnow", lambda: bog(27, 15))
+    ctx = make_ctx(make_settings(followup_horario="08:00-18:00", agent_timezone="America/Bogota"))
+    mock_crm_basics(respx_mock)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app(ctx=ctx)), base_url="http://bot.test"
+    ) as client:
+        await despachar(client, ctx, esperar=True, text="hola")
+    conv = next(iter(ctx.store.conversations.values()))
+    assert conv.followup_due_at == bog(27, 17, 30)
+    await ctx.crm.aclose()
+
+
+@pytest.mark.parametrize(
+    ("restante_h", "esperado"),
+    [
+        (24, bog(28, 9)),  # ventana holgada: las 09:00
+        (16.5, bog(28, 8, 15)),  # cierra 08:30 → lo último posible, 08:15
+        (14, None),  # cierra 06:00 → ninguna hora: no se programa
+    ],
+)
+async def test_el_turno_respeta_la_ventana_del_contexto(
+    respx_mock, monkeypatch, restante_h, esperado
+):
+    """`windowRemainingMs` de /api/bot/context: respuesta de las 16:00."""
+    monkeypatch.setattr("app.turn.utcnow", lambda: bog(27, 16))
+    ctx = make_ctx(make_settings(followup_horario="08:00-18:00", agent_timezone="America/Bogota"))
+    rutas = mock_crm_basics(respx_mock)
+    contexto = crm_context()
+    contexto["conversation"]["windowRemainingMs"] = int(restante_h * 3_600_000)
+    rutas["context"].mock(return_value=httpx.Response(200, json=contexto))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app(ctx=ctx)), base_url="http://bot.test"
+    ) as client:
+        await despachar(client, ctx, esperar=True, text="hola")
+    conv = next(iter(ctx.store.conversations.values()))
+    assert rutas["messages"].call_count == 1  # la respuesta sale igual
+    assert conv.followup_due_at == esperado
     await ctx.crm.aclose()
 
 
 # --- el worker: uno ya programado que vence fuera de hora -------------------
 
 
-async def _programado(ctx, due: datetime):
+async def _programado(ctx, due: datetime, respuesta: datetime | None = None):
+    """Un seguimiento que vence en `due`; la última respuesta de Nea fue en
+    `respuesta` (por defecto, 4 h antes)."""
     conv = await ctx.store.get_or_create_conversation(IDENTITY)
     await ctx.store.add_message(conv.id, "user", "me interesa, luego te digo")
     await ctx.store.add_message(conv.id, "assistant", "va, ¿mañana o pasado?")
+    for m in ctx.store.messages:
+        m.created_at = respuesta or due - timedelta(hours=4)
     await ctx.store.update_conversation(
         conv.id, crm_conversation_id=CRM_CONV_ID, greeted=True, followup_due_at=due
     )
@@ -210,8 +379,9 @@ def _worker_ctx():
 
 async def test_worker_fuera_de_horario_reprograma_sin_enviar(respx_mock):
     ctx = _worker_ctx()
-    # Programado antes del horario (o con otro): vence a las 21:00.
-    conv = await _programado(ctx, bog(27, 21))
+    # Programado antes del horario (o con otro): vence a las 21:00; la
+    # respuesta fue a las 17:00 (el cierre ya pasó) → mañana a las 09:00.
+    conv = await _programado(ctx, bog(27, 21), respuesta=bog(27, 17))
     respx_mock.get(f"{CRM_URL}/api/bot/context").mock(
         return_value=httpx.Response(200, json=crm_context())
     )
@@ -225,15 +395,16 @@ async def test_worker_fuera_de_horario_reprograma_sin_enviar(respx_mock):
     assert ctx.llm.calls == []  # ni se pensó
     fila = ctx.store.conversations[conv.id]
     assert fila.followup_sent is False  # el claim se libera
-    assert fila.followup_due_at == bog(28, 8)
+    assert fila.followup_due_at == bog(28, 9)
 
-    # De madrugada ya no está vencido: nadie lo toca.
+    # De madrugada y a las 08:00 ya no está vencido: nadie lo toca.
     await worker.tick(now=bog(28, 3))
+    await worker.tick(now=bog(28, 8))
     assert messages.call_count == 0
 
-    # A las 08:00 sale, una sola vez.
-    await worker.tick(now=bog(28, 8))
-    await worker.tick(now=bog(28, 8, 1))
+    # A las 09:00 sale, una sola vez.
+    await worker.tick(now=bog(28, 9))
+    await worker.tick(now=bog(28, 9, 1))
     assert messages.call_count == 1
     assert ctx.store.conversations[conv.id].followup_sent is True
     await ctx.crm.aclose()
@@ -254,7 +425,37 @@ async def test_worker_usa_la_zona_del_negocio(respx_mock):
     )
     await FollowupWorker(ctx).tick(now=ahora)
     assert messages.call_count == 0
-    assert ctx.store.conversations[conv.id].followup_due_at == bog(28, 8)
+    assert ctx.store.conversations[conv.id].followup_due_at == bog(28, 9)
+    await ctx.crm.aclose()
+
+
+@pytest.mark.parametrize(
+    ("restante_h", "esperado"),
+    [
+        (11.5, bog(28, 8, 16)),  # cierra 08:31 → 08:16, antes de las 09:00
+        (10, None),  # cierra 07:01 → ninguna hora posible
+    ],
+)
+async def test_worker_fuera_de_horario_respeta_la_ventana(respx_mock, restante_h, esperado):
+    """Lo que el turno haría, el barrido también: misma función."""
+    ctx = _worker_ctx()
+    conv = await _programado(ctx, bog(27, 21), respuesta=bog(27, 17))
+    contexto = crm_context()
+    contexto["conversation"]["windowRemainingMs"] = int(restante_h * 3_600_000)
+    respx_mock.get(f"{CRM_URL}/api/bot/context").mock(
+        return_value=httpx.Response(200, json=contexto)
+    )
+    messages = respx_mock.post(f"{CRM_URL}/api/bot/messages").mock(
+        return_value=httpx.Response(200, json={"messageId": "m1"})
+    )
+    await FollowupWorker(ctx).tick(now=bog(27, 21, 1))
+    assert messages.call_count == 0
+    fila = ctx.store.conversations[conv.id]
+    if esperado is None:
+        assert fila.followup_sent is True  # omitido y consumido: a lo sumo uno
+    else:
+        assert fila.followup_sent is False
+        assert fila.followup_due_at == esperado
     await ctx.crm.aclose()
 
 

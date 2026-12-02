@@ -7,11 +7,25 @@ la validación de lo obligatorio ocurre al arranque real.
 from __future__ import annotations
 
 import re
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
-from pydantic import AliasChoices, Field, field_validator
+from pydantic import (
+    AliasChoices,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from app.horario import Horario, leer_horario
+from app.horario import (
+    Horario,
+    dentro_del_horario,
+    leer_hora,
+    leer_horario,
+    programar_seguimiento,
+)
 
 
 def canonical_identity(wa_id: str) -> str:
@@ -192,10 +206,18 @@ class Settings(BaseSettings):
     # de pruebas en vivo había que cerrarle la puerta a los leads reales.
     tester_wa_ids: str = ""  # CSV; vacía = responde a todos (Constitución V)
     followup_hours: float = 4.0
-    # Horario hábil del seguimiento, en la hora del negocio (app/horario.py):
-    # un empujón que caería fuera se corre al siguiente inicio. Vacío = a
-    # cualquier hora. Las respuestas a lo que el lead escribe no se tocan.
+    # Horario hábil del seguimiento, en la hora del negocio (app/horario.py).
+    # Vacío = a cualquier hora, y las tres de abajo no se usan. Las
+    # respuestas a lo que el lead escribe no se tocan.
     followup_horario: str = "08:00-18:00"
+    # Si las FOLLOWUP_HOURS se pasan del fin del día, el empujón se adelanta a
+    # FOLLOWUP_CIERRE de ese día, siempre que quede al menos
+    # FOLLOWUP_MIN_HORAS desde la última respuesta; si no, o si la respuesta
+    # fue fuera del horario, a la siguiente FOLLOWUP_MANANA. Las dos horas
+    # tienen que caer dentro de FOLLOWUP_HORARIO.
+    followup_cierre: str = "17:30"
+    followup_min_horas: float = Field(default=2.0, ge=0)
+    followup_manana: str = "09:00"
     # Candado de cierre (app/stall.py): cuándo Nea se despide de una
     # conversación que no va a ningún lado y cuánto calla después. Los
     # valores por defecto son los de siempre; 0 apaga ese disparador.
@@ -260,9 +282,55 @@ class Settings(BaseSettings):
         leer_horario(valor)  # mal escrito: Nea no arranca (ver app/horario.py)
         return valor
 
+    @field_validator("followup_cierre", "followup_manana")
+    @classmethod
+    def _hora_legible(cls, valor: str, info: ValidationInfo) -> str:
+        leer_hora(valor, str(info.field_name).upper())  # mal escrita: Nea no arranca
+        return valor
+
+    @model_validator(mode="after")
+    def _horas_dentro_del_horario(self) -> Settings:
+        horario = leer_horario(self.followup_horario)
+        if horario is None:
+            return self
+        utc = ZoneInfo("UTC")
+        for nombre, valor in (
+            ("FOLLOWUP_CIERRE", self.followup_cierre),
+            ("FOLLOWUP_MANANA", self.followup_manana),
+        ):
+            hora = leer_hora(valor, nombre)
+            un_dia = datetime(2026, 1, 1, hora.hour, hora.minute, tzinfo=utc)
+            if not dentro_del_horario(un_dia, horario, utc):
+                raise ValueError(
+                    f"{nombre} {valor!r}: tiene que caer dentro de FOLLOWUP_HORARIO "
+                    f"({self.followup_horario})"
+                )
+        return self
+
     @property
     def horario_de_seguimiento(self) -> Horario | None:
         return leer_horario(self.followup_horario)
+
+    def programar_seguimiento(
+        self,
+        respuesta: datetime,
+        tz: ZoneInfo,
+        *,
+        ventana_hasta: datetime | None = None,
+        ahora: datetime | None = None,
+    ) -> datetime | None:
+        """Cuándo sale el seguimiento de este silencio (app/horario.py)."""
+        return programar_seguimiento(
+            respuesta,
+            self.followup_hours,
+            self.horario_de_seguimiento,
+            tz,
+            cierre=leer_hora(self.followup_cierre, "FOLLOWUP_CIERRE"),
+            minimo_horas=self.followup_min_horas,
+            manana=leer_hora(self.followup_manana, "FOLLOWUP_MANANA"),
+            ventana_hasta=ventana_hasta,
+            ahora=ahora,
+        )
 
     @property
     def modelo_de_transcripcion(self) -> str:
